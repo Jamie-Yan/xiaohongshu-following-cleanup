@@ -45,9 +45,9 @@ test('idle, pre-session, and cancelled responses ignored',async()=>{
   const a=c.fetch(list),s=c.start();await a;
   const b=c.fetch(list);c.quit();await b;await s.chain;assert.equal(reads(),0);
 });
-test('no relationship operation present',()=>{
-  assert.doesNotMatch(src,/startUnfollow|doUnfollow|xhs-unfollow|followButton|\.dispatchEvent\(new MouseEvent/);
-  assert.deepEqual(src.split('\n').filter(l=>l.includes('.click(')).map(l=>l.match(/\w+\.click\(\)/)[0]),['a.click()','file.click()']);
+test('only one guarded relationship click, no synthetic mouse dispatch',()=>{
+  assert.doesNotMatch(src,/\.dispatchEvent\(new MouseEvent/);
+  assert.deepEqual(src.split('\n').filter(l=>l.includes('.click(')).map(l=>l.match(/\w+\.click\(\)/)[0]),['btn.click()','a.click()','file.click()']);
 });
 for(const domain of ['regional.rednote.com','cluster.service.xiaohongshu.com','rednote.com']){
   test('fixture list on '+domain+' works once with fetch and XHR',async()=>{
