@@ -1,0 +1,33 @@
+# Verification · v3.5.0
+
+Run from the repository root. The unit tests and local review tool need only Node.js built-ins. Tested with Node.js 24.
+
+```sh
+node --check xhs-following-cleanup.user.js
+node --test tests/policy.cjs tests/transport.cjs tests/review.cjs
+```
+
+The optional browser suite needs a local Chrome installation and Playwright. It launches a temporary headless browser, mocks GM storage, accelerates timers and intercepts page requests. Never point these tests at a signed-in profile. All included fixtures are synthetic.
+
+```sh
+npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
+node tests/capture-browser.cjs
+```
+
+## Release checks
+
+- Verify exact totals with both pagination flags. A manually typed number alone must not finish a continuing list. Reject partial, duplicate, conflicting or out-of-order data and unresolved requests. Verify reload and identical ordered IDs in both local formats.
+- In each exact owner list, vary codes 2 and 3 independently of pin values and visible labels. Preserve stars. On the ordinary view require an explicit following label. On the management view require the all filter with no selection. Verify that missing pins and name mismatches never become automatic candidates.
+- Use a fixed observation time for recent, six calendar months, 365 days, exactly 366 days and 366 days plus one millisecond. Check missing dates, unrelated authors, pinned cards, stale records, duplicate inputs and formula-like text.
+- Keep regression tests for the non-JSON empty Set literal and escaped strings. Never run page script text in the parser. Verify that the only programmatic clicks in the userscript are local download and file selection.
+- Check imports, local reports, pending work, pause, contention and write failure with test data. Never post account exports, raw responses, real screenshots or URLs with private parameters in an issue.
+
+## Evidence limits
+
+The v3.5.0 read-only panel was tested with Tampermonkey in a signed-in desktop Chrome session on www.rednote.com. The ordinary owner list, official management total, last partial page with a continuing flag, reload, second-tab lock, date sampling, pause and resume, JSON and CSV downloads and local review all passed. The visible list and both exports agreed. Starred accounts stayed protected. Recently active, unstarred accounts were automatically kept even with numeric status 2 and a continuing pagination flag. Unchecked, unprotected accounts stayed under manual review.
+
+This was a sample of author profiles on one account. A separate profile observation exercised the intermediate date range in offline replay. The live queue did not encounter a verified post older than 366 days. The strict boundary and candidate path were tested with synthetic dates. The management collection route was tested on simulated pages in this release. The mainland domain was not tested live. Neither domain is guaranteed to keep the same page structure or API. No follow or unfollow operation was performed.
+
+Local checks included 66 Node tests and 78 isolated browser cases. Private exports and logged-in session evidence are deliberately excluded from this repository.
+
+For an optional live smoke check, use only an account you control. Back up the old export before replacing a list. Check the owner, version and single panel. Compare official count and list length, reload, then sample up to three known profiles. Check pause and resume, coverage and both downloads locally. Leave all relationship controls untouched. Stop on a login or verification challenge, rate limiting, or a mismatched owner.
