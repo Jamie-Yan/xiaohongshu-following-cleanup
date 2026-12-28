@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         小红书关注清理 · 只读采集测试
+// @name         小红书关注清理 · 确认名单后取关
 // @namespace    xiaohongshu-following-cleanup-readonly
-// @version      3.5.0
-// @description  本人关注列表采集、最近发文分层和本地导出。无取关功能。
+// @version      3.6.0
+// @description  默认只读采集和分层。仅在你勾选名单并输入确认文字后逐个取关。
 // @match        https://www.rednote.com/*
 // @match        https://www.xiaohongshu.com/*
 // @noframes
@@ -107,7 +107,7 @@
     check(running && release && token === epoch, '已停止');
     if (!readOnly) {
       safe();
-      check(document.querySelectorAll('#xhs-status').length<=1,'检测到多个脚本，请仅启用只读版并刷新');
+      check(document.querySelectorAll('#xhs-status').length<=1,'检测到多个脚本，请仅启用一个版本并刷新');
     }
     check(ownerId() === store.owner && GM_getValue(key(store.owner), null) === raw, '账号或存储发生变化，已停止');
   }
@@ -125,6 +125,7 @@
     updatePanel();
   }
   function stop(reason) {
+    abandonPicker?.();
     epoch++; running = false; scrolling = false; capture = null;
     release?.(); release = null;
     updatePanel(reason);
@@ -148,7 +149,7 @@
     }
     throw new CheckError('标签页任务未能读回，暂停跳转');
   }
-  function pause(message='已暂停。① 请重新采集，② 可继续。') {
+  function pause(message=store.pending?'已暂停，请人工核查未确认项':'已暂停。① 重新采集，② 可继续，③ 须重新选人确认。') {
     if (!running) {
       if (!ready) { epoch++; updatePanel('已暂停，等待页面就绪'); }
       return;
@@ -183,7 +184,7 @@
           confirm('存在未结束的跨页任务。确定终止原任务？'), '已取消');
         delete store.run; save();
       }
-      if (store.pending && !ticket) check([clearAll,resolvePending,exportJson,exportCsv].includes(fn),
+      if (store.pending && !ticket) check(fn===resolvePending,
         '有未核实的操作，请先人工核查');
       await fn(token,ticket);
       if (token === epoch && !store.run) stop(notice);
@@ -833,7 +834,8 @@
     guard(token);
     const job = store.run;
     if (!store.queue.length) {
-      delete store.run; save(); updatePanel('本批补数据完成。仅卡片匹配或证据不足的日期需人工核对。'); return;
+      delete store.run; save();
+      updatePanel(job.type==='unfollow'?'本批取关核验完成，请立即导出留档。':'本批补数据完成。仅卡片匹配或证据不足的日期需人工核对。'); return;
     }
     const id = store.queue[0]; // 完成后才出队，含最后一项
     check(idOK(id) && Date.now()<job.until, '任务已过期');
@@ -934,6 +936,7 @@
     const id = target(token);
     check(performance.getEntriesByType('navigation')[0]?.type === 'navigate','刷新后需重新确认');
     check(!store.pending || (job.verify && store.pending===id),'有未核实的操作');
+    if(job.type==='unfollow') return doUnfollow(token,id);
     check(job.type==='visit' && !job.verify,'未知任务');
     updatePanel('补数据中，含本页剩余 ' + store.queue.length + ' 个');
     const start = Date.now();
@@ -1008,6 +1011,174 @@
     if (removed.length && !confirm('确认移除保护？\n'+removed.join('\n'))) return;
     store.protected=ids; save(); updatePanel('已保存保护名单');
   }
+  // No implicit selection. The native final prompt is built from GM, never from
+  // the editable page. Only trusted checkbox events update the closure.
+  const MAX_BATCH=5;
+  let abandonPicker;
+  function pickBatch(candidates) {
+    return new Promise(resolve=>{
+      const box=document.createElement('dialog'), chosen=new Set();
+      box.id='xhs-picker';
+      box.style.cssText='width:min(540px,85vw);border:none;border-radius:16px;padding:22px;background:white;color:#222;font:14px/1.6 system-ui';
+      const add=(tag,text,parent=box)=>{
+        const el=document.createElement(tag);
+        el.textContent=text; parent.appendChild(el); return el;
+      };
+      add('h2','选择要取关的账号');
+      add('p','本人 '+store.owner+' · 共 '+candidates.length+' 位候选。只选已核对的账号，最多 5 人。');
+      const list=add('div','');
+      list.style.cssText='max-height:45vh;overflow:auto;margin:12px 0';
+      const cancel=add('button','取消'), review=add('button','核对名单（0）');
+      cancel.type=review.type='button';
+      review.id='xhs-review'; review.disabled=true;
+      for(const b of [cancel,review]) b.style.cssText='padding:8px 14px;margin-right:12px;cursor:pointer';
+      for(const u of candidates) {
+        const row=add('label','',list);
+        row.style.cssText='display:block;border-bottom:1px solid #ddd;padding:9px 0;cursor:pointer;overflow-wrap:anywhere';
+        const cb=document.createElement('input'); cb.type='checkbox'; row.appendChild(cb);
+        add('bdi',' '+u.nickname,row);
+        add('span',' · '+u.latest_note_date+' UTC'+(u.relation_label==='mutual'?' · 互关':''),row);
+        add('div',u.user_id,row).style.fontFamily='monospace';
+        cb.addEventListener('change',e=>{
+          if(!e.isTrusted) return;
+          if(cb.checked && chosen.size<MAX_BATCH) chosen.add(u.user_id);
+          else { chosen.delete(u.user_id); cb.checked=false; }
+          review.textContent='核对名单（'+chosen.size+' / '+MAX_BATCH+'）';
+          review.disabled=!chosen.size;
+        });
+      }
+      const end=ids=>{
+        if(!abandonPicker) return;
+        abandonPicker=null; box.remove(); resolve(ids);
+      };
+      abandonPicker=()=>end([]);
+      box.oncancel=box.onclose=()=>end([]);
+      cancel.onclick=()=>end([]);
+      review.onclick=e=>{ if(e.isTrusted && chosen.size) end([...chosen]); };
+      document.body.appendChild(box);
+      box.showModal();
+    });
+  }
+  function eligible(id) {
+    const u=store.users[id];
+    return idOK(id) && id!==store.owner && u?.user_id===id && !store.results[id] &&
+      !u.review_reason && !u.legacy_unfollowed && tier(u,Date.now())==='candidate';
+  }
+  async function startUnfollow(token) {
+    check(profileId()===store.owner,'请在本人主页核对取关名单');
+    check(!store.pending && store.collected && Date.now()-store.collected<DAY,'请先采集并核验新名单，导入仅供查阅');
+    const candidates=Object.values(store.users).filter(u=>eligible(u.user_id));
+    if(!candidates.length) {updatePanel('没有合格候选。请先检查②的日期覆盖率。');return;}
+    const ids=await pickBatch(candidates);
+    guard(token);
+    if(!ids.length) {updatePanel('已取消，未执行');return;}
+    check(ids.length<=MAX_BATCH && new Set(ids).size===ids.length && ids.every(eligible),'名单已变化，请重新核验');
+    const approved=ids.map(id=>{
+      const u=store.users[id];
+      return {id,name:u.nickname,time:u.latest_note_time,checked:u.checked_at};
+    });
+    const at=Date.now(), phrase='确认取关 '+ids.length;
+    const lines=approved.map(({id,name,time},i)=>
+      (i+1)+'. '+id+' · '+new Date(time).toISOString().slice(0,10)+' UTC\n'+name);
+    const answer=prompt(['即将实际取关 '+ids.length+' 人 · 本人 '+store.owner,
+      ...lines,'请核对每个 ID、日期和星标。可能触发限流，重新关注可能通知对方。','输入「'+phrase+'」执行，取消则不操作。'],'');
+    if(answer!==phrase) {updatePanel('未确认，未执行');return;}
+    guard(token);
+    check(profileId()===store.owner && Date.now()-at<120000 && ids.every(eligible),'确认过期或名单变化，请重新核对');
+    store.batch=ids.slice(); store.queue=ids.slice();
+    store.run={type:'unfollow',approved,index:0,until:at+10*60000};
+    return nextProfile(token);
+  }
+
+  // Match the active profile header, not recommendation cards or follower stats.
+  function relationship(id,checkState=true) {
+    const visible=el=>el.getClientRects().length && getComputedStyle(el).visibility==='visible';
+    check(![...document.querySelectorAll('[role="dialog"],dialog[open],.reds-modal')].some(visible),
+      '页面出现弹窗，请人工核查');
+    const headers=[...document.querySelectorAll('.user-info')].filter(visible);
+    check(headers.length===1,'主页头部不唯一');
+    const h=headers[0], names=[...h.querySelectorAll('.user-name')].filter(visible);
+    const state=page.__INITIAL_STATE__?.user, profile=state?.userPageData, info=profile?.basicInfo;
+    const ids=[state?.userPageId,profile?.userId,profile?.user_id,info?.userId,info?.user_id,h.dataset.userId].filter(Boolean);
+    check(ids.every(v=>v===id) && names.length===1 && names[0].textContent.trim()===store.users[id].nickname,
+      '作者身份或昵称变化');
+    const buttons=[...h.querySelectorAll('button')].filter(b=>visible(b) && /^(已关注|互相关注|关注)$/.test(b.textContent.trim()));
+    const btn=buttons[0], subject=btn?.closest('[data-user-id]')?.dataset.userId;
+    check(buttons.length===1 && (!subject || subject===id) && !btn.disabled &&
+      btn.getAttribute('aria-disabled')!=='true' && !btn.closest('aside,.recommendations,[inert]'),'主页关注按钮缺失、不可用或不唯一');
+    const following=btn.textContent.trim()!=='关注';
+    if(checkState) {
+      const fields=keys=>[profile,info].flatMap(o=>keys.map(k=>o?.[k])).filter(v=>v!=null);
+      const states=fields(['follow_status','followStatus','followed','isFollowing']);
+      check(states.every(v=>following?(flag(v)===true || [2,3,'2','3'].includes(v)):flag(v)===false),
+        '主页关系状态冲突');
+      if(following) check(fields(['pin_status','pinStatus','starred','is_star']).every(v=>flag(v)===false) &&
+        !h.querySelector('.xhs-relation-star,[data-starred="true"]'),'星标状态变化');
+    }
+    return {btn,following,identified:ids.includes(id)};
+  }
+  function requireApproval(token,id) {
+    check(target(token)===id && location.pathname.replace(/\/$/,'')==='/user/profile/'+id,'主页变化');
+    const job=store.run, u=store.users[id], a=job.approved?.[job.index];
+    check(job.type==='unfollow' && job.approved.length===store.batch.length && store.batch.length<=MAX_BATCH &&
+      job.approved.every((x,i)=>x.id===store.batch[i]) && a?.id===id &&
+      store.queue.length===store.batch.length-job.index && store.queue.every((v,i)=>v===store.batch[i+job.index]) &&
+      a.name===u.nickname && a.time===u.latest_note_time && a.checked===u.checked_at && !protectedUser(u),
+      '授权、顺序或保护名单变化');
+    return a;
+  }
+  function inspectAction(token,id) {
+    const a=requireApproval(token,id);
+    check(eligible(id),'不再符合取关条件');
+    const rel=relationship(id);
+    // An explicit identity can fast-skip an absent account without scanning posts.
+    if(!rel.following && rel.identified) return rel;
+    const live=scanInitialState(id);
+    check(!live.starred && !live.incomplete && live.source==='ssr' && live.latest_note_time===a.time,
+      '主页日期、星标或笔记证据变化');
+    return rel;
+  }
+  async function doUnfollow(token,id) {
+    const job=store.run;
+    requireApproval(token,id);
+    updatePanel((job.verify?'重新核实取关结果':'即将核对取关')+' · '+id+' · 剩余 '+store.queue.length);
+    await sleep(2000);
+    if(job.verify) {
+      for(let i=0;i<2;i++) {
+        if(i) await sleep(1400);
+        requireApproval(token,id);
+        const rel=relationship(id);
+        check(store.pending===id && store.results[id]==='unknown' && !rel.following &&
+          (rel.identified || scanInitialState(id).source==='ssr'),'重新打开后关系未确认，禁止重试');
+      }
+      store.results[id]='verified'; delete store.pending;
+    } else {
+      const first=inspectAction(token,id);
+      await sleep(1100);
+      const {btn,following}=inspectAction(token,id);
+      check(first.btn===btn && first.following===following,'关注状态不稳定');
+      if(!following) store.results[id]='already';
+      else {
+        // Durable before the only relationship click. Any interruption leaves
+        // the item unknown and blocks the next write until manual resolution.
+        store.pending=id; store.results[id]='unknown'; save();
+        requireApproval(token,id);
+        const current=relationship(id);
+        check(current.btn===btn && current.following,'按钮状态变化');
+        btn.click();
+        await sleep(2000);
+        requireApproval(token,id);
+        check(!relationship(id,false).following,'点击后未确认变化，禁止重试');
+        return nextProfile(token,true);
+      }
+    }
+    store.users[id].in_following=false;
+    store.queue.shift(); job.index++;
+    save();
+    if(store.queue.length) await sleep(3000);
+    return nextProfile(token);
+  }
+
   // ---------- 导出 ----------
   function exportJson() { exportData('json'); }
   function exportCsv() { exportData('csv'); }
@@ -1100,7 +1271,7 @@
     updatePanel('②进度已重置，点②重跑');
   }
   function clearAll() {
-    if (!confirm('删除本站本人只读分析名单、保护项和全部操作结果（含未核实项）？')) return;
+    if (!confirm('删除本站本人名单、保护项和全部操作结果？')) return;
     guard(epoch); GM_deleteValue(key(store.owner));
     check(GM_getValue(key(store.owner),null)===null,'清空失败');
     store=freshStore(store.owner); raw=null; updatePanel('已清空');
@@ -1117,11 +1288,12 @@
     panel = document.createElement('div');
     panel.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;background:#fff;border:1px solid #ddd;border-radius:12px;padding:12px;box-shadow:0 4px 20px rgba(0,0,0,.15);font-size:13px;max-height:85vh;overflow:auto;width:255px;font-family:sans-serif';
     panel.innerHTML =
-      '<div style="font-weight:bold;margin-bottom:6px">关注清理 v3.5.0 · 只读分析</div>' +
+      '<div style="font-weight:bold;margin-bottom:6px">关注清理 v3.6.0 · 名单确认</div>' +
       '<div id="xhs-status" style="color:#666;margin-bottom:8px"></div>' +
       '<button id="xhs-scroll" style="width:100%;margin-bottom:6px;padding:6px;cursor:pointer">① 采集本人关注（弹窗内可转管理页）</button>' +
       '<button id="xhs-visit" style="width:100%;margin-bottom:6px;padding:6px;cursor:pointer">② 依次打开主页补数据</button>' +
       '<button id="xhs-sample" style="width:100%;margin-bottom:6px;padding:6px;cursor:pointer">本页日期抽查（不写入）</button>' +
+      '<button id="xhs-unfollow" style="width:100%;margin-bottom:6px;padding:6px;cursor:pointer">③ 选择取关名单（先预览）</button>' +
       '<button id="xhs-pause" style="width:100%;margin-bottom:6px;padding:6px;cursor:pointer;background:#ffe9e9;border:1px solid #e88;border-radius:6px">⏸ 暂停</button>' +
       '<button id="xhs-csv" style="width:49%;padding:6px;cursor:pointer">导出 CSV</button> ' +
       '<button id="xhs-json" style="width:49%;padding:6px;cursor:pointer">导出 JSON</button>' +
@@ -1138,7 +1310,7 @@
     };};
     bind('scroll',autoScrollFollowing); bind('visit',visitProfiles); bind('sample',inspectCurrent);
     bind('csv',exportCsv); bind('json',exportJson);
-    bind('protect',exclusions);
+    bind('protect',exclusions); bind('unfollow',startUnfollow);
     bind('resolve',resolvePending); bind('reset2',resetDates); bind('clear',clearAll);
     panel.querySelector('#xhs-pause').onclick = () => pause();
     const file=panel.querySelector('#xhs-import-file');
@@ -1165,6 +1337,8 @@
     const names=all.filter(u=>u.review_reason?.includes('display_name')).length;
     const states=all.filter(u=>u.review_reason?.includes('status')).length;
     const withDate = all.filter(u => u.in_following && u.latest_note_date).length;
+    const outcomes=store.batch.map(id=>store.results[id]);
+    const count=result=>outcomes.filter(x=>x===result).length;
     statusEl.style.whiteSpace='pre-wrap';
     statusEl.textContent = [notice,
       '① 关注 '+following+' · 保护 ID '+store.protected.length,
@@ -1174,7 +1348,9 @@
       names||states?'需核对 · 显示名 '+names+' · 关系码 '+states+'（不列为候选）':'',
       store.countConfirmed?'按总数保存 · 接口仍标有更多，已核对人数':'',
       all.length ? (previousList?'上次名单 · ':'')+(store.collected?'采集于 '+new Date(store.collected).toLocaleString():'仅供查阅的导入记录') : '无 ID，导出已禁用',
-      '只读分析 · 无取关功能',
+      store.batch.length?'最近一批 '+store.batch.length+' · 已验证取关 '+count('verified')+' · 原已取关 '+count('already')+
+        ' · 未确认 '+count('unknown')+' · 人工处理 '+count('manual')+' · 未执行 '+count(undefined):'',
+      store.run?.type==='unfollow'?'取关任务中 · 可暂停':'③ 仅执行手动选择并确认的名单',
       store.pending?'请人工核查 '+store.pending:''].filter(Boolean).join('\n');
     panel.querySelector('#xhs-resolve').hidden=!store.pending;
   }
