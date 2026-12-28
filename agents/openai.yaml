@@ -1,0 +1,4 @@
+interface:
+  display_name: "小红书关注整理"
+  short_description: "在本地按最近可见笔记日期整理小红书关注，区分保留、待定、候选和待核验账号"
+  default_prompt: "使用 $xiaohongshu-following-cleanup 只读分析我的小红书关注列表，报告日期覆盖率和分层依据，不要取关。"
