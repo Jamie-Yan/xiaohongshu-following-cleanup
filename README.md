@@ -1,24 +1,64 @@
-# 小红书关注整理 · Xiaohongshu Following Cleanup Skill
+![小红书关注整理，按最近发文时间整理，谁要取关由你决定](overview.svg)
 
-**v3.5.0 · 只读 AI Skill**　让 AI 按最近可见笔记的时间整理你的小红书关注列表。报告会说明查过多少人、哪些人应保留、哪些人可能长期停更、哪些人还缺证据。候选仅供人工复核。没有关注或取关功能。
+# 小红书关注整理 · AI Agent Skill
 
-A read-only Agent Skill for Xiaohongshu / RedNote. Review a local export or collect one with the bundled Tampermonkey script. See [SKILL.md](SKILL.md) for the English agent workflow.
+想清理关注，却不想误删偶尔更新的朋友？这个 Skill 可以帮你把关注列表按最近可见笔记分组，解释每一位为什么进入候选，并把星标和指定账号优先保留下来。
 
-## 安装 AI Skill
+**默认只分析。** 想进一步清理时，你可以在浏览器里逐个勾选候选，核对名单后一次确认。脚本会逐个访问主页，核实结果，遇到不确定的状态就停下。
 
-1. [下载 Skill 源码 ZIP](https://github.com/Jamie-Yan/xiaohongshu-following-cleanup/archive/refs/heads/main.zip) 并解压，将含有 [SKILL.md](SKILL.md) 的目录命名为 `xiaohongshu-following-cleanup`。从 GitHub 下载的目录名可能带有 `-main`。保留完整目录结构。
-2. 以 Codex 为例，将该目录放在 `~/.codex/skills/` 下。如果设置了 `CODEX_HOME`，则放在其 `skills/` 下。确认文件路径以 `skills/xiaohongshu-following-cleanup/SKILL.md` 结尾，重新启动客户端。其他支持 SKILL.md 的客户端请使用各自的技能目录。
-3. 已有脚本导出的 JSON 时，可直接在本机用 Node.js 分析。首次采集需另装下方浏览器脚本。Skill 不会获得浏览器权限。若 AI 无法操作已登录的浏览器，可以自己点击脚本面板，再让 AI 运行本地汇总命令。避免把原始名单发到聊天中。
+[下载 Skill](https://github.com/Jamie-Yan/xiaohongshu-following-cleanup/archive/refs/heads/main.zip)　·　[安装配套脚本](https://raw.githubusercontent.com/Jamie-Yan/xiaohongshu-following-cleanup/main/xhs-following-cleanup.user.js)　·　[只读版 v3.5.0](https://github.com/Jamie-Yan/xiaohongshu-following-cleanup/releases/tag/v3.5.0)　·　[English agent guide](SKILL.md)
 
-可以这样调用
+> **v3.6.0** 新增确认名单后批量取关。取关流程经过隔离模拟测试，尚未在真实账号执行。本项目与小红书无隶属关系。
+
+## 你会看到什么？
+
+假设采集了 100 位关注，已核验 20 位的日期，另有 80 位还没查。AI 会把覆盖范围和建议一起告诉你。下面是虚构示例。
+
+| 建议 | 人数 | 理由 |
+|---|---:|---|
+| 保留 | 14 | 近期发过笔记，或在星标、保护名单内 |
+| 待定 | 4 | 超过六个日历月，仍在 366 天以内 |
+| 取关候选 | 2 | 最新可核验笔记距检查时刻严格超过 366 天，且无保护或冲突 |
+| 人工核对 | 80 | 还缺可靠的日期，暂时跳过 |
+
+**从未发过笔记、主页不可见、只看见置顶内容，均不足以证明停更。** 站内的「超过 90 天未更新」筛选也不能直接作为取关依据。
+
+## 开始使用
+
+### 1. 安装 Skill
+
+[下载 ZIP](https://github.com/Jamie-Yan/xiaohongshu-following-cleanup/archive/refs/heads/main.zip) 并解压。将含有 [SKILL.md](SKILL.md) 的整个目录改名为 `xiaohongshu-following-cleanup`，保留子目录。以 Codex 为例，放入 `~/.codex/skills/` 或自定义的 `$CODEX_HOME/skills/` 后重启客户端。其他支持 SKILL.md 的客户端请使用各自的技能目录。
+
+可以直接这样问 AI
 
 ```text
-使用 $xiaohongshu-following-cleanup 整理我的小红书关注。先检查是否已有本地导出，缺少数据时带我完成只读采集。告诉我日期核验的覆盖率、分层数量和每一档的理由，不要取关。
+使用 $xiaohongshu-following-cleanup 整理我的小红书关注。先检查我提供的本地导出，没有就带我采集。请列出核验覆盖率、每一档的人数和理由，把星标账号保留下来，等我自己决定是否取关。
 ```
 
-例如，已采集 100 人、只核验 3 人时，候选为 0 只说明已核验的范围内没有合格候选。其余 97 人仍缺日期。采集列表不会自动访问所有作者。
+已有 JSON 导出时，可直接使用下方本地分析工具。首次采集或批量取关需要配套脚本。安装 Skill 不会自动授予网页访问权限。
 
-## 已有导出文件
+### 2. 在电脑上采集和核验
+
+1. 使用桌面 Chrome 和 [Tampermonkey](https://www.tampermonkey.net/)。查看[脚本源码](xhs-following-cleanup.user.js)，打开[原始脚本](https://raw.githubusercontent.com/Jamie-Yan/xiaohongshu-following-cleanup/main/xhs-following-cleanup.user.js)安装，或将全文粘贴至新脚本。按浏览器提示允许用户脚本运行。
+2. 升级前先导出 JSON，保留自定义保护名单。新脚本名为「小红书关注清理 · 确认名单后取关」，可能作为独立安装保存。停用其他版本，核对保护 ID 后再操作。仅需分析也可以继续使用 [v3.5.0 只读版](https://github.com/Jamie-Yan/xiaohongshu-following-cleanup/releases/tag/v3.5.0)。
+3. 登录 [RedNote](https://www.rednote.com/) 或 [小红书](https://www.xiaohongshu.com/)，从桌面首页点「我」，确认只有一个 v3.6.0 面板。简版主页显示 0 时请先回到桌面版，不要清空数据。
+4. 关闭关注弹窗，点 **① 采集本人关注**，人数留空，打开本人关注统计。等采集完成再刷新核对。先设置保护 ID，抽查一位熟悉的作者，再用 **② 补数据** 分批核验。采集名单本身不包含所有发文日期。
+
+### 3. 可选，确认后批量取关
+
+**只想查看报告时，到第二步就可以结束。** 取关会改变真实账号关系，重新关注可能通知对方。
+
+1. 在本人主页点 **③ 选择取关名单**。只显示符合条件的候选。默认零勾选，单批最多 5 人。请核对每人的完整 ID、昵称、UTC 日期和保护状态，尤其留意互关关系。
+2. 点「核对名单」，再次检查本人账号和选中的每一位。由你在浏览器原生弹窗中输入所示确认文字和人数。取消、输入不符或超时均不会执行。不要让 AI 代选或代填。
+3. 保持标签页打开。脚本逐个打开作者主页，重新核对身份、星标信息和日期，使用主页的关注按钮。已经显示「关注」的账号会跳过。点击后还要重新打开主页核对，才会计入已验证取关。
+4. 暂停会撤销剩余批次授权，继续时必须重新选人确认。若出现「未确认」，先手动核查该账号，导出留档，再点「人工核查未确认项」。该项记为人工处理，需重新采集和核验才能再执行。**请勿重复点击或绕过平台的二次确认。**
+
+只允许本人在本站新采集且已核验的账号进入执行名单。导入记录、过期数据、星标、保护 ID、昵称排除项和身份冲突均不能执行。检查时恰好 366 天仍归待定。批次确认在两分钟内有效，任务最长十分钟。操作完成后先导出结果，再重新采集。
+
+## 本地分析与详细设置
+
+<details>
+<summary>本机分析 JSON、导出精简 CSV</summary>
 
 使用 Node.js 22 或 24，在项目目录执行以下命令。第一条只显示汇总。第二条另存精简 CSV，请使用仓库外尚不存在的文件名。
 
@@ -29,14 +69,10 @@ node scripts/review.cjs "/path/to/xhs-following.json" "/path/to/private-review.c
 
 工具在本机处理最多 5,000 行、10 MiB 的 JSON 数组，复用用户脚本的分类函数。汇总里的 `coverage` 分别给出有有效检查时间的人数、日期证据合格人数、缺少可靠日期的人数和受保护人数。保护与日期统计可以重叠。精简 CSV 仅含行号、带前缀 ID、可核验笔记的 UTC 时间、日期分档、建议和原因。离线复核以文件所载信息为准，无法认证来源、重新获取站点数据或读取浏览器中后来新增的保护项。请仅处理可信的本人导出。没有日期时只能报告未知。
 
-## 浏览器安装与升级
+</details>
 
-1. 使用桌面 Chrome 和 [Tampermonkey](https://www.tampermonkey.net/)。按浏览器提示允许用户脚本运行。查看[完整源码](xhs-following-cleanup.user.js)，打开[原始用户脚本](https://raw.githubusercontent.com/Jamie-Yan/xiaohongshu-following-cleanup/main/xhs-following-cleanup.user.js)安装，或复制全文到 Tampermonkey 新脚本并保存。无需向任何人提交登录信息。
-2. 从 v3.4.2 升级时先备份 JSON，然后编辑原来的「小红书关注清理 · 只读采集测试」并替换全文。保留该名称、命名空间和 GM 存储键以便复用数据。若曾自定义昵称排除表，请自行保留。停用其他版本，尤其是能执行取关的旧脚本。
-3. 正常登录 [RedNote](https://www.rednote.com/) 或 [小红书](https://www.xiaohongshu.com/)，从桌面侧栏进入本人主页，确认只有一个「关注清理 v3.5.0 · 只读分析」面板。不同域名和账号的存储分开。仅显示「去APP看更多」时请回桌面版。
-4. 若面板显示「简版主页」或临时显示 0 人，先从站点首页通过「我」进入本人桌面主页，再核对已保存人数。不要因此清空记录。
-
-## 操作
+<details>
+<summary>导出、保护名单、管理入口、分层字段和操作结果</summary>
 
 | 操作 | 用法 |
 |---|---|
@@ -57,13 +93,15 @@ node scripts/review.cjs "/path/to/xhs-following.json" "/path/to/private-review.c
 - `tier` 是建议。保护项优先 `keep`，已不在关注中为 `absent`。近期发文可判保留。进入 `candidate` 或 `undecided` 还需要已完成核验、明确未星标、无待复核冲突、采集及核验均未满 24 小时。其余为 `manual`。具体原因看 `tier_reason`。旧版丢失的星标值继续留空，不能从关系码还原。旧版标记不再遮蔽日期分档。旧 JSON 缺少采集时间或保护证据时，离线工具不会据此提出候选。
 - `pagination` 为 `end`、`matched_total`、`matched_total_more`、`legacy` 或 `import`。遇到分页仍称有更多时，只有本人列表的精确总数、唯一 ID、网页行数、请求和顺序等核对通过才按总数保存，保留 `matched_total_more` 提示。它不影响已读到的个人日期。
 - `relation_code` 为规范化的接口状态，`relation_label` 来自普通网页的 `following`、`mutual` 或管理分类 `all`。不假设 2 或 3 必然代表互关。精确核对的本人列表中，这些码不会抹去独立星标。显示名差异仍标为 `display_name`，旧记录或其他入口可能带有 `status` 或 `display_name_and_status`。不要按昵称合并账号。
-- `notes_captured` 与 `notes_last_90d` 只统计捕获的笔记。历史取关字段仅兼容旧文件。本版没有执行取关的功能。新版新增字段可能不被旧脚本接受。
+- `notes_captured` 与 `notes_last_90d` 只统计捕获的笔记。`outcome` 区分 `verified`（本次已核验）、`already`（原已取关）、`unknown`（待人工核实）、`manual`（人工处理）。旧文件还可能包含 `failed`。只有 verified 计入本次已验证成功。
+
+</details>
 
 ## 隐私与限制
 
-脚本仅匹配两个站点的 HTTPS 桌面域名，使用用户脚本管理器的 GM 存储、标签页交接与同源 Web Locks。安装后封装页面的 fetch 和 XHR，主动采集期间读取符合路径条件的站内列表响应。② 会向站点发起真实主页访问。脚本不读取 Cookie、密码或外部脚本，不将名单发送到分析服务。平台页面本身仍会正常联网。不要公开导出、HAR、请求链接、日志截图或自定义排除名单。避免用真实导出做公开测试。
+脚本仅匹配两个站点的 HTTPS 桌面域名，使用用户脚本管理器的 GM 存储、标签页交接与同源 Web Locks。安装后封装页面的 fetch 和 XHR，主动采集期间读取符合路径条件的站内列表响应。② 和 ③ 会访问真实主页。③ 确认后会触发站点的取关操作。脚本不读取 Cookie、密码或外部脚本，不将名单发送到分析服务。平台页面本身仍会正常联网。不要公开导出、HAR、请求链接、日志截图或自定义排除名单。避免用真实导出做公开测试。
 
-本工具与平台无隶属关系。自动滚动和访问主页可能触发限流、验证或账号限制，批次大小不保证安全。遇到登录、验证码、401、403、429、重复游标或网页结构变化时停止检查，不要自动重试。请遵守适用的平台规则。
+本工具与平台无隶属关系。自动滚动、访问主页和批量操作可能触发限流、验证或账号限制，批次大小不保证安全。遇到登录、验证码、401、403、429、重复游标或网页结构变化时停止检查，不要自动重试。请遵守适用的平台规则。
 
 ## 验证与许可
 
