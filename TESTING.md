@@ -1,4 +1,4 @@
-# Verification · v3.5.0
+# Verification · v3.6.0
 
 Run from the repository root. The unit tests and local review tool need only Node.js built-ins. Tested with Node.js 24.
 
@@ -19,14 +19,24 @@ node tests/capture-browser.cjs
 - Verify exact totals with both pagination flags. A manually typed number alone must not finish a continuing list. Reject partial, duplicate, conflicting or out-of-order data and unresolved requests. Verify reload and identical ordered IDs in both local formats.
 - In each exact owner list, vary codes 2 and 3 independently of pin values and visible labels. Preserve stars. On the ordinary view require an explicit following label. On the management view require the all filter with no selection. Verify that missing pins and name mismatches never become automatic candidates.
 - Use a fixed observation time for recent, six calendar months, 365 days, exactly 366 days and 366 days plus one millisecond. Check missing dates, unrelated authors, pinned cards, stale records, duplicate inputs and formula-like text.
-- Keep regression tests for the non-JSON empty Set literal and escaped strings. Never run page script text in the parser. Verify that the only programmatic clicks in the userscript are local download and file selection.
+- Keep regression tests for the non-JSON empty Set literal and escaped strings. Never run page script text in the parser. Check the single relationship click in doUnfollow, in addition to the local file and download controls. It must be preceded by durable pending state and a final identity and relationship check.
 - Check imports, local reports, pending work, pause, contention and write failure with test data. Never post account exports, raw responses, real screenshots or URLs with private parameters in an issue.
+
+## Confirmed batch tests
+
+Run `node tests/capture-browser.cjs --actions` for the collection and date seed plus the 32 batch tests. The full browser suite includes them. Every page, author and relationship is simulated. There is no live action test switch.
+
+The suite checks empty selection, an explicit subset, ordered batches, cancellation, wrong counts, expired evidence, protection, exact date boundaries, imported data, writer contention, storage failure, pauses before and after a click, refresh, missing or ambiguous controls, identity changes, site challenges, rollback and manual resolution. Success needs a new navigation. Already absent, unknown and manually resolved items do not count as successful clicks. Test no real relationships.
 
 ## Evidence limits
 
+v3.6.0 restores an optional relationship-changing workflow. This release was checked locally with 66 Node tests and 110 isolated Chrome cases. No real relationship was changed or tested. The website can introduce an extra confirmation, different relationship controls or other behavior that prevents completion. Stop and inspect any unknown result. Never infer successful unfollows from a queued ID or a single changed label.
+
+### Previous read-only baseline
+
 The v3.5.0 read-only panel was tested with Tampermonkey in a signed-in desktop Chrome session on www.rednote.com. The ordinary owner list, official management total, last partial page with a continuing flag, reload, second-tab lock, date sampling, pause and resume, JSON and CSV downloads and local review all passed. The visible list and both exports agreed. Starred accounts stayed protected. Recently active, unstarred accounts were automatically kept even with numeric status 2 and a continuing pagination flag. Unchecked, unprotected accounts stayed under manual review.
 
-This was a sample of author profiles on one account. A separate profile observation exercised the intermediate date range in offline replay. The live queue did not encounter a verified post older than 366 days. The strict boundary and candidate path were tested with synthetic dates. The management collection route was tested on simulated pages in this release. The mainland domain was not tested live. Neither domain is guaranteed to keep the same page structure or API. No follow or unfollow operation was performed.
+This was a sample of author profiles on one account. A separate profile observation exercised the intermediate date range in offline replay. The live queue did not encounter a verified post older than 366 days. The strict boundary and candidate path were tested with synthetic dates. The management collection route was tested on simulated pages in v3.5.0. The mainland domain was not tested live. Neither domain is guaranteed to keep the same page structure or API. No follow or unfollow operation was performed.
 
 Local checks included 66 Node tests and 78 isolated browser cases. Private exports and logged-in session evidence are deliberately excluded from this repository.
 
