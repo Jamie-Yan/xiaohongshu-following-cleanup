@@ -49,15 +49,18 @@ async function init(mode='ok',saved=seed){
     const note={note_id:'n1',time:mode==='recent'?Date.now()-10000:old,user:{user_id:id},display_title:'hi'};
     const notes=[note];
     if(mode==='pin')notes.push({...note,note_id:'n2',time:Date.now()-10000,interact_info:{sticky:true}});
-    const state={user:{userInfo:{userId:self},userPageData:{basicInfo:{userId:current,pin_status:mode==='star'?1:0,
-      follow_status:absent?0:1}},notes:mode==='nodate'?[]:notes}};
-    const html=`<!doctype html><meta charset=utf-8><title>fixture</title>
+    const state={user:{userInfo:{userId:self},userPageData:{basicInfo:{userId:mode==='noid'?undefined:current,pin_status:mode==='star'?1:0,
+      follow_status:absent?0:mode==='conflict'?0:mode==='numeric'?2:1}},notes:mode==='nodate'?[]:notes}};
+    const html=`<!doctype html><meta charset=utf-8><title>${mode==='captcha'&&id===a?'安全验证':'fixture'}</title>
+    ${mode==='quota'&&id===a?'<script>window.fail=true</script>':''}
     <script>window.__INITIAL_STATE__=${JSON.stringify(state).slice(0,-1)},"selected":new Set([]),"nullable":undefined};</script>
+    ${mode==='unstable'&&id===a?'<script>setTimeout(()=>document.querySelector(".user-info button").textContent="关注",2450)</script>':''}
     <div class="side-bar"><a href="/user/profile/${self}">我</a></div>
     <div><button onclick="console.log('CLICK:decoy')">已关注</button><span>关注</span></div>
-    <div class="user-info" data-user-id="${current}">
-    <div class="user-name">${nickname(id)}</div>
-    <button onclick="console.log('CLICK:${id}');${mode==='unchanged'?'':"this.textContent='关注'"}"><span>${absent?'关注':'已关注'}</span></button>
+    <div class="user-info" data-user-id="${mode==='noid'?'':current}" >
+    <div class="user-name">${mode==='renamed'?'changed':nickname(id)}</div>
+    <button ${mode==='disabled'?'disabled':''} onclick="${mode==='modal'?"document.querySelector('dialog').showModal();":""}console.log('CLICK:${id}');${mode==='unchanged'?'':"this.textContent='关注'"}"><span>${absent?'关注':'已关注'}</span></button>
+    ${mode==='modal'?'<dialog>确认操作</dialog>':''}
     ${mode==='ambiguous'?'<button>关注</button>':''}</div>`;
     return r.fulfill({contentType:'text/html; charset=utf-8',body:html});
   });
@@ -74,7 +77,7 @@ async function test(name,fn){
 const route1='/api/sns/web/v1/user/following',route2='/api/sns/web/v2/people/following/list';
 async function begin(total='',mode='ok'){
   await init(mode);
-  assert.equal(await p.locator('#xhs-unfollow').count(),0);
+  assert.equal(await p.locator('#xhs-unfollow').count(),1);
   await action('scroll',total);await wait('等待第一页');
 }
 async function draw(rows,opts={}){
@@ -124,6 +127,129 @@ async function run(){
     }
     assert.deepEqual(clicks,[]);
   });
+  // Every relationship target below is an intercepted local fixture. Nothing
+  // leaves this temporary context. Never connect it to an existing profile.
+  const chooser=async()=>{
+    await action('unfollow');
+    const checks=p.locator('#xhs-picker input');
+    await checks.first().waitFor();
+    assert.equal(await p.locator('#xhs-picker input:checked').count(),0);
+    assert(await p.isDisabled('#xhs-review'));
+    return checks;
+  };
+  const launch=async(indexes,reply='确认取关 '+indexes.length)=>{
+    const checks=await chooser();
+    for(const i of indexes) await checks.nth(i).check();
+    answers.push(reply);await action('review');
+  };
+  await test('only the selected author can be acted on and success needs a new navigation',async()=>{
+    await init();await launch([1]);await wait('本批取关核验完成');
+    const s=await db();
+    assert.deepEqual(requests,[owner,b,b]);assert.deepEqual(clicks,[b]);assert(!s.pending && !s.run);
+    assert.deepEqual(s.results,{[b]:'verified'});assert.equal(s.users[a].in_following,true);
+    assert.equal(s.users[b].in_following,false);assert(!dialogs[0].includes(a));
+    assert(dialogs[0].includes(b) && dialogs[0].includes(owner) && dialogs[0].includes('第二个'));
+    const [dl]=await Promise.all([p.waitForEvent('download'),action('json')]);
+    const rows=JSON.parse(fs.readFileSync(await dl.path(),'utf8'));
+    assert.deepEqual(rows.map(x=>x.unfollowed),[false,true]);
+    await p.reload();await wait('已验证取关 1');assert.deepEqual(clicks,[b]);
+  });
+  await test('two-item batch preserves chosen order through final verification',async()=>{
+    await init('numeric');await launch([1,0]);await wait('本批取关核验完成');
+    const s=await db();
+    assert.deepEqual(clicks,[b,a]);assert.deepEqual(requests,[owner,b,b,a,a]);
+    assert.equal(s.queue.length,0);assert.deepEqual(s.batch,[b,a]);await wait('已验证取关 2');
+  });
+  await test('already absent is skipped without a click or successful unfollow count',async()=>{
+    await init('already');await launch([0,1]);await wait('本批取关核验完成');
+    assert.deepEqual(clicks,[]);assert.deepEqual(requests,[owner,a,b]);
+    assert.deepEqual((await db()).results,{[a]:'already',[b]:'already'});await wait('已验证取关 0');
+  });
+  for(const reply of [false,'确认取关 2','yes'])await test('cancel or wrong final phrase '+reply,async()=>{
+    await init();await launch([0],reply);await wait('未确认，未执行');await unchanged();
+  });
+  await test('escape from empty selection and forged click never authorize',async()=>{
+    await init();await p.evaluate(()=>document.querySelector('#xhs-unfollow').click());
+    assert.equal(await p.locator('dialog').count(),0);
+    await chooser();await p.keyboard.press('Escape');await wait('已取消，未执行');await unchanged();
+  });
+  await test('no candidates after protection, exact boundary or absent proof',async()=>{
+    const s=structuredClone(seed);s.protected=[a];s.users[b].latest_note_time=s.done[b]-366*86400000;
+    await init('ok',s);await action('unfollow');await wait('没有合格候选');assert.deepEqual(clicks,[]);
+    s.users[a].starred=true;s.protected=[];s.users[b].source='import';
+    await init('ok',s);await action('unfollow');await wait('没有合格候选');assert.deepEqual(clicks,[]);
+  });
+  await test('stale snapshot rejected before selection',async()=>{
+    await init('ok',{...seed,collected:Date.now()-86400000});await action('unfollow');await wait('采集并核验新名单');
+    assert.deepEqual(clicks,[]);assert.equal(dialogs.length,0);
+  });
+  await test('no selection from imported history',async()=>{
+    await init();answers.push(true);
+    const tmp=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'skill-test-'));
+    try {
+      const file=path.join(tmp,'test.json');
+      fs.writeFileSync(file,JSON.stringify([{user_id:a,nickname:'A',tier:'candidate',source:'ssr',latest_note_time:old}]));
+      await p.locator('#xhs-import-file').setInputFiles(file);
+      await wait('仅供查阅');
+    } finally {fs.rmSync(tmp,{recursive:true,force:true})}
+    await action('unfollow');await wait('采集并核验新名单');assert.deepEqual(clicks,[]);
+  });
+  for(const mode of ['wrong','switch','ambiguous','star','pin','recent','nodate','disabled','captcha','conflict','renamed','quota'])
+    await test('stop before action on '+mode,async()=>{
+      await init(mode);await launch([0,1]);await wait('已停止');
+      assert.deepEqual(clicks,[]);assert(!requests.includes(b));assert.equal((await db()).users[a].in_following,true);
+    });
+  for(const mode of ['unchanged','rollback','modal'])await test('never retry ambiguous result '+mode,async()=>{
+    await init(mode);await launch([0,1]);await wait('已停止');const s=await db();
+    assert.equal(s.pending,a);assert.deepEqual(clicks,[a]);assert.equal(s.results[a],'unknown');
+    assert.equal(s.users[a].in_following,true);assert(!requests.includes(b));
+    await p.reload();await wait('请人工核查');await action('unfollow');await wait('未核实的操作');
+    await action('reset2');await wait('未核实的操作');assert.deepEqual(clicks,[a]);
+    await action('resolve',true);await wait('已转人工核查');assert(!(await db()).collected);
+    assert.equal((await db()).results[a],'manual');
+  });
+  await test('pause before click revokes remaining approvals',async()=>{
+    await init();await launch([0,1]);await wait('即将核对取关');await action('pause');await wait('已暂停');
+    await p.waitForTimeout(600);assert.deepEqual(clicks,[]);assert(!(await db()).run);
+    await p.reload();await wait('就绪');assert.deepEqual(clicks,[]);
+  });
+  await test('storage changed since preview cancels authorization',async()=>{
+    await init();const boxes=await chooser();await boxes.first().check();
+    await p.evaluate(k=>{const s=JSON.parse(localStorage[k]);s.revision++;localStorage[k]=JSON.stringify(s)},key);
+    await action('review');await wait('存储发生变化');assert.deepEqual(clicks,[]);assert.equal(dialogs.length,0);
+  });
+  await test('picker holds writer lock and cannot select a sixth item',async()=>{
+    const s=structuredClone(seed);
+    for(const ch of 'cdef'){const id=ch.repeat(24);s.users[id]={...s.users[a],user_id:id};s.done[id]=s.done[a]}
+    await init('ok',s);const boxes=await chooser();
+    for(let i=0;i<6;i++)await boxes.nth(i).click();
+    assert.equal(await p.locator('#xhs-picker input:checked').count(),5);
+    const other=await ctx.newPage();listen(other);await other.goto(route(owner));await wait('就绪',other);
+    await other.click('#xhs-unfollow');await wait('另一个标签页',other);
+    await p.keyboard.press('Escape');await wait('已取消，未执行');assert.deepEqual(clicks,[]);
+  });
+  await test('pause after click retains unknown, no second action after refresh',async()=>{
+    await init();await launch([0,1]);
+    await p.waitForFunction(k=>JSON.parse(localStorage[k]).pending,key,{polling:10});
+    await action('pause');await wait('已暂停');
+    const s=await db();assert.deepEqual(clicks,[a]);assert.equal(s.pending,a);
+    assert.equal(s.results[a],'unknown');assert(!s.run);
+    await p.reload();await wait('请人工核查');await action('clear');await wait('未核实的操作');
+    assert.deepEqual(clicks,[a]);assert.equal((await db()).pending,a);
+  });
+  await test('first profile changed from followed to absent without stable evidence',async()=>{
+    await init('unstable');await launch([0,1]);await wait('已停止');
+    assert.deepEqual(clicks,[]);assert(!requests.includes(b));
+  });
+  await test('owner with no explicit page ID still needs matching author and verified dates',async()=>{
+    await init('noid');await launch([0]);await wait('本批取关核验完成');
+    assert.deepEqual(clicks,[a]);assert.equal((await db()).results[a],'verified');
+  });
+  await test('navigation refresh before dispatch does not resume the approved batch',async()=>{
+    await init();await launch([0]);await wait('即将核对取关');await p.reload();await wait('就绪');
+    await p.waitForTimeout(550);assert.deepEqual(clicks,[]);assert(!(await db()).pending);
+  });
+  if(process.argv.includes('--actions'))return;
   await test('new route, XHR, DOM star always protects, refresh',async()=>{
     await begin('1');await draw([{...row(a),star:true}]);await send(packet(),route2,true);
     await wait('采集完成');await p.reload();await wait('就绪');assert.equal((await db()).users[a].starred,true);assert.deepEqual(clicks,[]);
