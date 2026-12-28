@@ -1,0 +1,22 @@
+# Keep reports, browser state and private fixtures outside the source tree.
+*.json
+*.jsonl
+*.csv
+*.tsv
+*.xlsx
+*.har
+*.log
+*.zip
+*.png
+*.jpg
+*.webp
+*.sqlite*
+*.env
+.env*
+private/
+exports/
+downloads/
+node_modules/
+playwright-report/
+test-results/
+.DS_Store
