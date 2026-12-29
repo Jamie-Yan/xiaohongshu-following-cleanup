@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         小红书关注清理 · 确认名单后取关
 // @namespace    xiaohongshu-following-cleanup-readonly
-// @version      3.6.0
+// @version      3.6.2
 // @description  默认只读采集和分层。仅在你勾选名单并输入确认文字后逐个取关。
 // @match        https://www.rednote.com/*
 // @match        https://www.xiaohongshu.com/*
@@ -97,8 +97,14 @@
       }).catch(reject);
     });
   }
+  // A slider can appear over a normal profile without changing its title or URL.
+  function visibleChallenge() {
+    const selector='[class*="xhsCaptcha_captcha-modal"],[class*="xhsCaptcha_slider-stage"],img[alt*="验证码"]';
+    return [...document.querySelectorAll(selector)].some(el =>
+      el.getClientRects().length && getComputedStyle(el).visibility!=='hidden');
+  }
   function safe() {
-    check(!blocked && !/安全验证|访问频繁|登录验证|操作频繁|验证码/.test(document.title) &&
+    check(!blocked && !visibleChallenge() && !/安全验证|访问频繁|登录验证|操作频繁|验证码/.test(document.title) &&
       ![...document.querySelectorAll('.captcha-container,.login-container,[data-testid="captcha"],[role="dialog"]')]
         .some(el => el.getClientRects().length && /安全验证|登录|访问频繁|验证码|captcha|sign in/i.test(el.textContent)),
       '遇到验证、登录或限流，请停止并人工核对');
@@ -818,15 +824,41 @@
   function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
   function visitProfiles(token) {
-    check(store.collected && Date.now()-store.collected < DAY,'请先采集新的本人关注列表');
-    const pool = Object.values(store.users).filter(u => u.in_following);
-    const ids = pool.map(u => u.user_id).filter(id => !store.done[id]);
+    check(timeOK(store.collected) && Date.now()-store.collected < DAY,'请先采集新的本人关注列表');
+    // Rebuild in collection order from completed checks, never from an action queue.
+    const pool = Object.values(store.users);
+    const unchecked = u => u.in_following===true && !store.done[u.user_id];
+    let ids = pool.filter(unchecked).map(u => u.user_id);
     if (!ids.length) { updatePanel('没有待补数据的账号'); return; }
-    const n = Number(prompt('剩余 '+ids.length+' 人。本批核验多少人？首次建议抽查 3 人，单批至多 3 人。',String(Math.min(3,ids.length))));
-    if (!n) return;
-    check(Number.isInteger(n) && n>0 && n<=3,'只读抽查每批 1–3 人');
+    const input=prompt('② 只读核验，剩余 '+ids.length+' 人。首次建议抽查 3 人。\n'+
+      '输入人数或「全部」按顺序核验。\n输入「找候选」遇首位候选就停，也可输入「找候选 30」最多再查 30 人。\n可指定起点，如「从 21 找候选 30」。序号从 1 开始，按原采集名单计算。',String(Math.min(3,ids.length)))?.trim();
+    if (!input) { updatePanel('已取消日期核验'); return; }
+    const search=/^(?:从\s*([1-9]\d*)\s*)?找候选(?:\s+([1-9]\d*))?$/.exec(input);
+    const start=Number(search?.[1] || 1);
+    if (search?.[1]) {
+      check(Number.isSafeInteger(start) && start<=pool.length,'起点必须在原采集名单范围内');
+      // Slice before filtering. Never treat earlier unchecked IDs as completed.
+      ids=pool.slice(start-1).filter(unchecked).map(u=>u.user_id);
+      if (!ids.length) { updatePanel('指定起点后没有待核验账号'); return; }
+    }
+    const count=search ? search[2] : input==='全部' ? undefined : input;
+    const n=count===undefined ? ids.length : Number(count);
+    check((count===undefined || /^[1-9]\d*$/.test(count)) && Number.isSafeInteger(n) && n>0 && n<=ids.length,
+      '请输入 1–'+ids.length+' 的整数、全部或找候选');
+    if (search && pool.some(u=>eligible(u.user_id))) {
+      updatePanel('已有合格候选，请回本人主页查看③。未访问新主页。'); return;
+    }
+    if ((n>3 || search || input==='全部') && !confirm('将依次访问最多 '+n+' 位作者的主页，只核验日期，不取关。\n'+
+      (search?.[1]?'从原名单第 '+start+' 位起，跳过已查账号，之前的进度保持不变。\n':'')+
+      (search?'发现首位合格候选即停止。':'按当前名单顺序核验。')+
+      '可随时暂停，大量访问可能触发限流或账号限制。继续？')) {
+      updatePanel('已取消日期核验'); return;
+    }
+    guard(token);
+    const until=store.collected+DAY;
+    check(Date.now()<until,'采集已过期，请重新采集');
     store.queue = ids.slice(0,n);
-    store.run = {type:'visit', until:Date.now()+30*60000};
+    store.run = {type:'visit', until, stopOnCandidate:!!search};
     return nextProfile(token);
   }
 
@@ -955,6 +987,11 @@
     Object.assign(u,notes,{starred,checked_at:Date.now()});
     store.done[id]=u.checked_at;
     store.queue.shift();
+    if (job.stopOnCandidate && eligible(id)) {
+      store.queue=[]; delete store.run; save();
+      updatePanel('已发现合格候选，② 已停止。请回本人主页查看③。未执行取关。');
+      return;
+    }
     return nextProfile(token);
   }
 
@@ -1035,7 +1072,14 @@
       for(const u of candidates) {
         const row=add('label','',list);
         row.style.cssText='display:block;border-bottom:1px solid #ddd;padding:9px 0;cursor:pointer;overflow-wrap:anywhere';
-        const cb=document.createElement('input'); cb.type='checkbox'; row.appendChild(cb);
+        const cb=document.createElement('input'); cb.type='checkbox';
+        // The host resets native input appearance, leaving an invisible 0 × 0 checkbox.
+        cb.style.cssText='all:revert!important;appearance:auto!important;display:inline-block!important;'+
+          'width:20px!important;height:20px!important;opacity:1!important;vertical-align:middle!important;'+
+          'margin:0 6px 0 0!important;cursor:pointer!important;accent-color:#16604d!important';
+        row.appendChild(cb);
+        const indicator=add('strong','',row);
+        indicator.style.color='#16604d';
         add('bdi',' '+u.nickname,row);
         add('span',' · '+u.latest_note_date+' UTC'+(u.relation_label==='mutual'?' · 互关':''),row);
         add('div',u.user_id,row).style.fontFamily='monospace';
@@ -1043,6 +1087,8 @@
           if(!e.isTrusted) return;
           if(cb.checked && chosen.size<MAX_BATCH) chosen.add(u.user_id);
           else { chosen.delete(u.user_id); cb.checked=false; }
+          indicator.textContent=cb.checked?'已选 ':'';
+          row.style.backgroundColor=cb.checked?'#eaf7f2':'';
           review.textContent='核对名单（'+chosen.size+' / '+MAX_BATCH+'）';
           review.disabled=!chosen.size;
         });
@@ -1081,7 +1127,7 @@
     const lines=approved.map(({id,name,time},i)=>
       (i+1)+'. '+id+' · '+new Date(time).toISOString().slice(0,10)+' UTC\n'+name);
     const answer=prompt(['即将实际取关 '+ids.length+' 人 · 本人 '+store.owner,
-      ...lines,'请核对每个 ID、日期和星标。可能触发限流，重新关注可能通知对方。','输入「'+phrase+'」执行，取消则不操作。'],'');
+      ...lines,'请核对每个 ID、日期和星标。可能触发限流，重新关注可能通知对方。','输入「'+phrase+'」执行，取消则不操作。'].join('\n\n'),'');
     if(answer!==phrase) {updatePanel('未确认，未执行');return;}
     guard(token);
     check(profileId()===store.owner && Date.now()-at<120000 && ids.every(eligible),'确认过期或名单变化，请重新核对');
@@ -1288,7 +1334,7 @@
     panel = document.createElement('div');
     panel.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;background:#fff;border:1px solid #ddd;border-radius:12px;padding:12px;box-shadow:0 4px 20px rgba(0,0,0,.15);font-size:13px;max-height:85vh;overflow:auto;width:255px;font-family:sans-serif';
     panel.innerHTML =
-      '<div style="font-weight:bold;margin-bottom:6px">关注清理 v3.6.0 · 名单确认</div>' +
+      '<div style="font-weight:bold;margin-bottom:6px">关注清理 v3.6.2 · 名单确认</div>' +
       '<div id="xhs-status" style="color:#666;margin-bottom:8px"></div>' +
       '<button id="xhs-scroll" style="width:100%;margin-bottom:6px;padding:6px;cursor:pointer">① 采集本人关注（弹窗内可转管理页）</button>' +
       '<button id="xhs-visit" style="width:100%;margin-bottom:6px;padding:6px;cursor:pointer">② 依次打开主页补数据</button>' +
