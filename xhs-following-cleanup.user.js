@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         小红书关注清理 · 确认名单后取关
 // @namespace    xiaohongshu-following-cleanup-readonly
-// @version      3.6.2
+// @version      3.6.4
 // @description  默认只读采集和分层。仅在你勾选名单并输入确认文字后逐个取关。
 // @match        https://www.rednote.com/*
 // @match        https://www.xiaohongshu.com/*
@@ -118,14 +118,19 @@
     check(ownerId() === store.owner && GM_getValue(key(store.owner), null) === raw, '账号或存储发生变化，已停止');
   }
   function save() {
-    guard(epoch);
-    const next = JSON.stringify({...store,revision:store.revision+1});
+    const before=raw;
+    let next;
     try {
+      guard(epoch);
+      next = JSON.stringify({...store,revision:store.revision+1});
       GM_setValue(key(store.owner), next);
       check(GM_getValue(key(store.owner), null) === next, '写入结果不符');
-    } catch {
+    } catch (e) {
+      // Discard speculative counts, removals and pending-state changes.
+      store = before===null ? freshStore(store.owner) : JSON.parse(before);
       blocked = true;
-      throw new Error('GM 存储失败，已停止，请核实最后一项');
+      if (e instanceof CheckError) throw e;
+      throw new Error('GM 存储失败，已停止。显示上次确认的记录，请刷新并核实最后一项');
     }
     raw = next; store.revision++;
     updatePanel();
@@ -242,18 +247,32 @@
 
   function recordNote(n, rec) {
     if (!n || typeof n !== 'object') return;
-    const t = pick(n, ['publish_time','publishTime','time','created_at','create_time','createdAt','createTime']);
-    const author = n.user || n.author || n.user_info || n.userInfo;
-    const id = pick(author, ['user_id', 'userId', 'id']);
-    if (id !== rec.user_id) return;
-    if ([author.user_id,author.userId].some(v=>v!=null && v!==id)) {rec.incomplete=true;return;}
-    if (flag(author.pin_status ?? author.starred) === true) rec.starred = true;
-    let ts = Number(t);
-    if (ts > 0 && ts < 1e12) ts *= 1000; // 秒 -> 毫秒
+    const keys=['publish_time','publishTime','time','created_at','create_time','createdAt','createTime'];
+    const authors=[n.user,n.author,n.user_info,n.userInfo].filter(Boolean);
+    const ids=authors.flatMap(a=>[a.user_id,a.userId,a.id]).filter(v=>v!=null);
+    if (!ids.includes(rec.user_id)) return;
+    if (ids.some(v=>v!==rec.user_id)) {rec.incomplete=true;return;}
+    const pins=authors.flatMap(a=>[a.pin_status,a.pinStatus,a.starred,a.is_star]).filter(v=>v!=null);
+    if (pins.some(v=>flag(v)===true)) rec.starred=true;
+    if (pins.some(v=>flag(v)===null)) rec.incomplete=true;
+    const dates=keys.map(k=>n[k]).filter(v=>v!=null && v!=='').map(v=>{
+      const num=Number(v);
+      return num>0 && num<1e12 ? num*1000 : num;
+    });
+    const ts=dates[0];
+    if (dates.some(v=>v!==ts)) rec.incomplete=true;
     const nid = pick(n, ['note_id', 'noteId', 'id']);
     if ([n.note_id,n.noteId].some(v=>v!=null && v!==nid)) {rec.incomplete=true;return;}
     if (!timeOK(ts) || typeof nid !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/.test(nid)) {
       rec.incomplete = true; return;
+    }
+    if (rec.unpinned instanceof Set) {
+      const sticky=[n.sticky,n.interact_info?.sticky,n.interactInfo?.sticky].filter(v=>v!=null);
+      // Some feeds omit sticky on ordinary notes. Never ignore a positive
+      // marker or an unrecognized value in another copy of the same item.
+      if (sticky.some(v=>flag(v)!==false)) rec.pinned.add(nid);
+      if (!rec.pinned.has(nid)) rec.unpinned.add(nid);
+      else rec.unpinned.delete(nid);
     }
     if (rec._note_ids[nid] && rec._note_ids[nid]!==ts) rec.incomplete=true;
     if (!rec.latest_note_time || ts > rec.latest_note_time) {
@@ -277,6 +296,9 @@
         else recordNote({...obj,...card,noteId:nid},rec);
       } else if (obj.user || obj.author || obj.user_info || obj.userInfo) recordNote(obj, rec);
     }
+    // In the profile feed accept direct entries (including nested arrays) only.
+    // A nested recommendation must never qualify as a post in this feed.
+    if (rec?.directFeed) return;
     for (const k of Object.keys(obj)) {
       const v = obj[k];
       if (v && typeof v === 'object') walk(v, depth + 1, rec);
@@ -328,7 +350,7 @@
       const name=r.querySelector('.xhs-relation-name')?.textContent.trim();
       if (!name) continue;
       check(batch===r.classList.contains('batch-mode'),'列表视图变化');
-      rows.push({name,state:batch?'全部':r.querySelector('.xhs-relation-action')?.textContent.trim(),
+      rows.push({name,avatar:capture?.verify?avatarKey(r.querySelector('img.xhs-relation-avatar-img')):'',state:batch?'全部':r.querySelector('.xhs-relation-action')?.textContent.trim(),
         star:!!r.querySelector('.xhs-relation-star')});
     }
     return {box,rows,batch,total};
@@ -357,8 +379,20 @@
     check(profileId()===id && ownerId()===store.owner,'主页发生变化');
     const date=info.latest_note_time?new Date(info.latest_note_time).toISOString():'无日期';
     const source=info.source==='ssr'?'内嵌数据匹配':info.source==='card'?'可见笔记 ID 匹配，发布时间未核实':'未核实';
+    let evidence='未在名单中';
+    if (store.users[id]) {
+      try {
+        const rel=relationship(id);
+        evidence=rel.following && !info.starred && !info.incomplete && info.source==='ssr' &&
+          info.latest_note_time===store.users[id].latest_note_time ?
+          (rel.linked?'本人列表、头像、作者链接、关系、星标和日期一致':'作者、关注、星标和已存日期核对一致') : '请人工核对日期或星标';
+      } catch(e) {
+        if (!(e instanceof CheckError)) throw e;
+        evidence='操作会停止 · '+e.message;
+      }
+    }
     updatePanel('本页日期抽查 · '+date+' · '+source+' · '+Object.keys(info._note_ids).length+
-      ' 篇'+(info.incomplete?'，可能不完整':'')+'。'+info.diagnostic+'。未写入名单');
+      ' 篇'+(info.incomplete?'，可能不完整':'')+'。'+info.diagnostic+'。'+evidence+'。未写入名单');
   }
 
   // Never create an ID from a display name. Require an unambiguous list of
@@ -392,6 +426,11 @@
   function handleJson(data,url,session) {
     if (!session || session!==capture) return;
     guard(session.token);
+    if (session.verify) check(profileRoute(url)==='self' && ownPage(url,session) &&
+      Array.isArray(data?.data?.user_list) && Number(data.data.total)>0 &&
+      data.data.user_list.every(u=>idOK(u?.user_id) && typeof u.nickname==='string' &&
+        typeof u.follow_status==='number' && typeof u.pin_status==='number'),
+      '复核仅接受本人普通关注列表的明确身份和关系字段');
     const d=data?.data ?? data?.result ?? (Array.isArray(data) ? data : undefined);
     check(d && data.success!==false && (data.code==null || data.code===0),'列表返回错误');
     const owners=['user_id','userId','target_user_id','targetUserId','owner_id','ownerId']
@@ -676,7 +715,7 @@
     const records=Object.values(s.users);
     check(s===capture && profileId()===store.owner && s.received && !s.pending &&
       (s.more!==true || exactSnapshot(s,rows)) && (s.total ? s.total===records.length : s.more===false) &&
-      rows.length===records.length && records.length>0,'列表不完整，原数据保留');
+      s.listStarts===s.routes && rows.length===records.length && records.length>0,'列表不完整，原数据保留');
     // Identity comes only from the authenticated list, never a display name.
     // Do not split punctuation: genuine nicknames can contain " - " too.
     const exact=exactSnapshot(s,rows);
@@ -715,22 +754,74 @@
     previousList=false;
     stop('采集完成。'+(store.countConfirmed?'已按核对总数停止，接口仍标有更多。':'')+stats(s)+'，星标保护 '+stars+'。请先抽查。');
   }
-  async function autoScrollFollowing(token) {
+  // Compare a fresh prefix of the owner's ordinary following list, without
+  // replacing the date queue or extending the original collection lifetime.
+  const PROOF_TTL=10*60*1000;
+  function avatarKey(img) {
+    if (!img?.src) return '';
+    const u=new URL(img.src,location.href), path=u.pathname.split('!')[0];
+    return u.protocol==='https:' && /(^|[.])rednotecdn[.]com$/.test(u.hostname) &&
+      /^[/][a-zA-Z0-9_./-]{16,240}$/.test(path) && !/default|placeholder/i.test(path) ? path : '';
+  }
+  function currentProof(id) {
+    const v=store.identity, row=v?.rows?.[id];
+    return row && v.owner===store.owner && v.collected===store.collected &&
+      timeOK(v.at) && Date.now()-v.at<PROOF_TTL && row.id===id &&
+      row.name===store.users[id]?.nickname && row.following===true && row.starred===false ? row : null;
+  }
+  function finishIdentity(s,rows,targets) {
+    const prior=Object.values(store.users), list=Object.values(s.users);
+    // The owner feed can reorder between visits. Compare API and DOM in
+    // this capture, then join the old candidate by immutable ID only.
+    check(s===capture && !s.batch && !s.compat && s.total>=list.length &&
+      s.path==='https://webapi.rednote.com/api/sns/web/v1/user/followings/self' &&
+      s.received && !s.pending && s.listStarts===s.routes && rows.length===list.length &&
+      s.cursors?.size===s.pages && s.pages>0,'本次列表来源、分页或网页人数不一致');
+    const changed=s.total!==prior.length || list.some((r,i)=>r.user_id!==prior[i]?.user_id);
+    const proof={owner:store.owner,collected:store.collected,at:s.began,rows:{},changed,total:s.total};
+    check(Date.now()-s.began<PROOF_TTL,'复核超时，请重新核对');
+    for (const id of targets) {
+      const idx=list.findIndex(r=>r.user_id===id), r=list[idx], ui=rows[idx];
+      check(r && eligible(id) && r.nickname===store.users[id].nickname &&
+        normalizeName(ui.name)===normalizeName(r.nickname) && ui.avatar &&
+        rows.filter(x=>normalizeName(x.name)===normalizeName(ui.name)).length===1 &&
+        list.filter(x=>normalizeName(x.nickname)===normalizeName(r.nickname)).length===1 &&
+        prior.filter(x=>normalizeName(x.nickname)===normalizeName(r.nickname)).length===1 &&
+        rows.filter(x=>x.avatar===ui.avatar).length===1,'复核身份不唯一、头像缺失或昵称变化');
+      check(r.starred===false && !ui.star && /^(已关注|互相关注)$/.test(ui.state) &&
+        r.relation_code===store.users[id].relation_code &&
+        (!['mutual','following'].includes(store.users[id].relation_label) ||
+          store.users[id].relation_label===(ui.state==='互相关注'?'mutual':'following')),
+        '星标或关系变化，请暂停并核查');
+      proof.rows[id]={id,name:r.nickname,avatar:ui.avatar,following:true,starred:false};
+    }
+    proof.required=targets; store.identity=proof;
+    save();
+    stop('候选身份复核完成 '+targets.length+' 人。请关闭列表，10 分钟内核对③。未替换名单或进度。');
+  }
+  function verifyList(token) { return autoScrollFollowing(token,null,true); }
+  async function autoScrollFollowing(token,ticket,verify=false) {
     check(profileId()===store.owner,'请打开自己的主页');
     const exact=nativeTotal();
     const open=visibleList();
     // When launched from the ordinary list, arm BEFORE entering management.
     const arm=!!open && !open.batch;
     check(arm || !open,exact?'请在未勾选的其他筛选页点①，再选全部':'请先关闭关注弹窗，刷新后从①开始');
-    const input=prompt(arm?'点确定后进入批量管理，再切到顶部「全部」。不勾选任何人，核对完整后替换名单。':exact?'已读取全部 '+exact+' 人，点确定后选择“全部”。请勿勾选。完整验证后替换已保存的名单。':'确认后打开本人关注列表。留空自动核对，或填写准确人数。缺少 ID 时仅清点网页，不覆盖已有名单。ID 齐全并核对通过后替换已保存的名单和进度。',exact?String(exact):'');
+    const targets=verify?Object.keys(store.users).filter(eligible):[];
+    if (verify) {
+      check(!open && !exact && location.hostname==='www.rednote.com','在 RedNote 本人页关闭关注弹窗再复核');
+      check(targets.length,'没有合格候选');
+      store.identity={rows:{},required:targets}; save();
+    }
+    const input=verify?'':prompt(arm?'点确定后进入批量管理，再切到顶部「全部」。不勾选任何人，核对完整后替换名单。':exact?'已读取全部 '+exact+' 人，点确定后选择“全部”。请勿勾选。完整验证后替换已保存的名单。':'确认后打开本人关注列表。留空自动核对，或填写准确人数。缺少 ID 时仅清点网页，不覆盖已有名单。ID 齐全并核对通过后替换已保存的名单和进度。',exact?String(exact):'');
     if (input===null) return;
     const value=input.trim();
     check(!value || (/^[1-9]\d*$/.test(value) && Number(value)<=MAX),'请输入准确人数 1–5000 或留空');
     check(!exact || !value || exact===Number(value),'输入与全部人数不符');
-    previousList=true;
-    const s=capture={wantBatch:arm || !!exact,total:exact || Number(value),users:{},token,fetch:0,xhr:0,host:0,routes:0,pages:0,
+    if (!verify) previousList=true;
+    const s=capture={verify,began:Date.now(),wantBatch:arm || !!exact,total:exact || Number(value),users:{},token,fetch:0,xhr:0,host:0,routes:0,pages:0,
       pending:0,dom:0,chain:Promise.resolve()};
-    updatePanel(arm?'现在打开批量管理，只切换顶部「全部」，等待第一页…':exact?'现在选择全部，等待第一页…':'现在打开关注列表，等待第一页…');
+    updatePanel(verify?'请打开本人普通关注列表，等待第一页。仅复核候选，不替换进度。':arm?'现在打开批量管理，只切换顶部「全部」，等待第一页…':exact?'现在选择全部，等待第一页…':'现在打开关注列表，等待第一页…');
     let box,stalled=0,previous='',atEnd=0,previousAtEnd='',probe=false;
     scrolling=true;
     for (let step=0; step<1200; step++) {
@@ -789,11 +880,23 @@
         }
       }
       check(stalled<12,'分页没有进展。'+stats(s)+'。请用本页日期抽查或网页清点');
-      if (!s.received || s.pending || !s.dom) continue;
+      if (!s.received || s.pending || !s.dom || s.listStarts!==s.routes) continue;
       check(!(probe && s.dom>count && stalled>=3),'缺少首批 ID，请刷新。'+stats(s));
       if (s.more===false && ((s.total && s.total!==count) || s.dom!==count) && stalled>=3)
         throw new CheckError('已到末页但总数不符。'+stats(s));
       if (s.dom!==count) continue;
+      if (verify) {
+        if (targets.every(id=>s.users[id])) {
+          if (mark!==previousAtEnd) atEnd=0;
+          previousAtEnd=mark;
+          if (++atEnd>=2) {finishIdentity(s,rows,targets);return;}
+          continue;
+        }
+        check(s.more!==false && count<s.total,'候选不在当前列表，请重新核对');
+        box.scrollTop=box.scrollHeight;
+        box.dispatchEvent(new Event('scroll',{bubbles:true}));
+        continue;
+      }
       // A last batch can be visible before the viewport reaches the bottom.
       // Stop driving the list when we have all IDs. Recheck the DOM after
       // two quiet intervals. Never mask an outstanding list response.
@@ -829,9 +932,12 @@
     const pool = Object.values(store.users);
     const unchecked = u => u.in_following===true && !store.done[u.user_id];
     let ids = pool.filter(unchecked).map(u => u.user_id);
-    if (!ids.length) { updatePanel('没有待补数据的账号'); return; }
+    const retry=pool.filter(u=>u.in_following===true && store.done[u.user_id] &&
+      u.source==='unverified' && !store.results[u.user_id]).map(u=>u.user_id);
+    if (!ids.length && !retry.length) { updatePanel('没有待补数据的账号'); return; }
     const input=prompt('② 只读核验，剩余 '+ids.length+' 人。首次建议抽查 3 人。\n'+
-      '输入人数或「全部」按顺序核验。\n输入「找候选」遇首位候选就停，也可输入「找候选 30」最多再查 30 人。\n可指定起点，如「从 21 找候选 30」。序号从 1 开始，按原采集名单计算。',String(Math.min(3,ids.length)))?.trim();
+      (retry.length?'输入「复查 2」可重查已查但未核实的前 2 人，最多 '+retry.length+' 人。\n':'')+
+      '输入人数或「全部」按顺序核验。\n输入「找候选」遇首位候选就停，也可输入「找候选 30」最多再查 30 人。\n可指定起点，如「从 21 找候选 30」。序号从 1 开始，按原采集名单计算。',ids.length?String(Math.min(3,ids.length)):'复查 1')?.trim();
     if (!input) { updatePanel('已取消日期核验'); return; }
     const search=/^(?:从\s*([1-9]\d*)\s*)?找候选(?:\s+([1-9]\d*))?$/.exec(input);
     const start=Number(search?.[1] || 1);
@@ -841,7 +947,12 @@
       ids=pool.slice(start-1).filter(unchecked).map(u=>u.user_id);
       if (!ids.length) { updatePanel('指定起点后没有待核验账号'); return; }
     }
-    const count=search ? search[2] : input==='全部' ? undefined : input;
+    const recheck=/^复查\s*([1-9]\d*)$/.exec(input);
+    if (recheck) {
+      check(retry.length,'没有需要复查的日期');
+      ids=retry;
+    }
+    const count=recheck ? recheck[1] : search ? search[2] : input==='全部' ? undefined : input;
     const n=count===undefined ? ids.length : Number(count);
     check((count===undefined || /^[1-9]\d*$/.test(count)) && Number.isSafeInteger(n) && n>0 && n<=ids.length,
       '请输入 1–'+ids.length+' 的整数、全部或找候选');
@@ -905,8 +1016,32 @@
       }
     }
   }
+  // RedNote sometimes nests posts outside user.notes. Only match embedded
+  // dates to exact cover + author pairs in the active profile works tab.
+  // Never use a card to authorize the relationship button.
+  function profileWorks(id) {
+    const empty={items:new Map(),bad:false};
+    if (profileId()!==id) return empty;
+    const roots=[...document.querySelectorAll('.user-page')].filter(e=>e.getClientRects().length);
+    if (roots.length!==1) return empty;
+    const root=roots[0], active=[...root.querySelectorAll('.reds-tab-item.active')].filter(e=>e.getClientRects().length);
+    if (active.length!==1 || active[0].textContent.trim()!=='笔记') return empty;
+    const path='/user/profile/'+id, items=new Map();
+    for(const item of root.querySelectorAll('.feeds-tab-container .tab-content-item .feeds-container > section.note-item')) {
+      if(!item.getClientRects().length) continue;
+      const covers=item.querySelectorAll('a.cover[href]'), authors=item.querySelectorAll('a.author[href][aria-current="page"]');
+      const cover=covers[0], author=authors[0], nid=cover?.pathname.split('/').pop();
+      if(covers.length!==1 || authors.length!==1 || !cover.getClientRects().length || !author.getClientRects().length ||
+         cover.origin!==location.origin || author.origin!==location.origin || author.pathname!==path ||
+         !idOK(nid) || cover.pathname!==path+'/'+nid || items.has(nid) || item.closest('aside,.recommendations'))
+        return {items:new Map(),bad:true};
+      items.set(nid,!!item.querySelector('.top-wrapper') || item.textContent.includes('置顶'));
+    }
+    return {items,bad:false};
+  }
   function scanInitialState(id) {
-    const rec={user_id:id,_note_ids:{}}, embedded={user_id:id,_note_ids:{}};
+    const rec={user_id:id,_note_ids:{}}, embedded={user_id:id,_note_ids:{},unpinned:new Set(),pinned:new Set()};
+    const feed={user_id:id,_note_ids:{},unpinned:new Set(),pinned:new Set(),directFeed:true};
     let parsed=0, failed=0, stage='', problem='';
     for(const k of ['__INITIAL_STATE__','__INITIAL_DATA__','__NEXT_DATA__']) {
       if(page[k]) walk(page[k],0,rec);
@@ -920,6 +1055,9 @@
         stage='遍历';
         walk(obj,0,embedded);
         const u=obj.user || obj;
+        // Other page data can contradict the feed, but cannot establish inactivity.
+        const posts=u.notes ?? u.userPageData?.notes;
+        if (Array.isArray(posts)) walk(posts,0,feed);
         const more=u.notesHasMore ?? u.notes_has_more ?? u.notesData?.hasMore;
         if (flag(Array.isArray(more)?more[0]:more)===true) embedded.incomplete=true;
       } catch(e) {
@@ -943,12 +1081,19 @@
     }
     const latestOnPage=[...cards].some(n=>times[n] && times[n]===best.latest_note_time);
     const missing=[...cards].some(n=>!times[n]);
-    const ssr=!conflict && embedded.latest_note_time && embedded.latest_note_time===best.latest_note_time;
+    const works=profileWorks(id);
+    const paired=[...works.items].filter(([nid])=>embedded._note_ids[nid]);
+    const matched=paired.some(([nid])=>embedded._note_ids[nid]===best.latest_note_time);
+    const ordinary=paired.some(([nid,pinned])=>!pinned && !embedded.pinned.has(nid));
+    const direct=feed.latest_note_time && feed.latest_note_time===best.latest_note_time;
+    const ssr=!conflict && !feed.incomplete && (direct || matched);
+    const pinnedOnly=works.items.size ? !ordinary : !feed.unpinned.size;
+    delete embedded.unpinned; delete embedded.pinned;
     return {...best, _note_ids:times,
       source:ssr?'ssr':latestOnPage?'card':'unverified',
-      incomplete:Boolean(rec.incomplete || embedded.incomplete || failed || conflict || missing),
+      incomplete:Boolean(rec.incomplete || embedded.incomplete || failed || conflict || missing || works.bad || (ssr && pinnedOnly)),
       diagnostic:'内嵌解析 '+parsed+' / 失败 '+failed+problem+' · 内嵌笔记 '+Object.keys(embedded._note_ids).length+
-        ' · 页面状态 '+Object.keys(rec._note_ids).length+' · 卡片 '+cards.size+(conflict?' · 时间冲突':''),
+        ' · 页面状态 '+Object.keys(rec._note_ids).length+' · 卡片 '+cards.size+' · 作品匹配 '+paired.length+(conflict?' · 时间冲突':''),
       starred:!!(rec.starred || embedded.starred)};
   }
   function target(token) {
@@ -978,9 +1123,21 @@
       if (Date.now()-start > 4500 && scanInitialState(id).latest_note_time) break;
       await sleep(700);
     }
+    // RedNote can unmount the latest cards while scrolling. Recheck the
+    // first screen without discarding contrary evidence seen lower down.
+    target(token);
+    const lower=scanInitialState(id);
+    if (window.scrollY>0) window.scrollTo({top:0,behavior:'instant'});
     await sleep(800 + Math.random() * 700);
     target(token);
     const u=store.users[id], notes=scanInitialState(id);
+    if (lower.starred) notes.starred=true;
+    if (lower.incomplete || (lower.latest_note_time && lower.latest_note_time!==notes.latest_note_time))
+      notes.incomplete=true;
+    for (const [nid,time] of Object.entries(lower._note_ids)) {
+      if (notes._note_ids[nid] && notes._note_ids[nid]!==time) notes.incomplete=true;
+      else notes._note_ids[nid]=time;
+    }
     clearDates(u);
     const starred = notes.starred ? true : u.starred;
     delete notes.diagnostic;
@@ -1028,7 +1185,7 @@
     return result('candidate','over_366d');
   }
   function assess(u,now) {
-    return classify(u,now,{protected:protectedUser(u),pending:store.pending===u.user_id,
+    return classify(u,now,{protected:protectedUser(u),pending:store.pending===u.user_id || !!store.results[u.user_id] || !!u.legacy_unfollowed,
       checked:store.done[u.user_id]===u.checked_at,collected:store.collected});
   }
   function tier(u,now) { return assess(u,now).tier; }
@@ -1119,6 +1276,8 @@
     guard(token);
     if(!ids.length) {updatePanel('已取消，未执行');return;}
     check(ids.length<=MAX_BATCH && new Set(ids).size===ids.length && ids.every(eligible),'名单已变化，请重新核验');
+    const rechecked=()=>ids.every(id=>!store.identity?.required?.includes(id) || currentProof(id));
+    check(rechecked(),'候选身份复核未完成或过期，请重新复核');
     const approved=ids.map(id=>{
       const u=store.users[id];
       return {id,name:u.nickname,time:u.latest_note_time,checked:u.checked_at};
@@ -1130,12 +1289,26 @@
       ...lines,'请核对每个 ID、日期和星标。可能触发限流，重新关注可能通知对方。','输入「'+phrase+'」执行，取消则不操作。'].join('\n\n'),'');
     if(answer!==phrase) {updatePanel('未确认，未执行');return;}
     guard(token);
-    check(profileId()===store.owner && Date.now()-at<120000 && ids.every(eligible),'确认过期或名单变化，请重新核对');
+    check(profileId()===store.owner && Date.now()-at<120000 && rechecked() && ids.every(eligible),'确认过期或名单变化，请重新核对');
     store.batch=ids.slice(); store.queue=ids.slice();
     store.run={type:'unfollow',approved,index:0,until:at+10*60000};
     return nextProfile(token);
   }
 
+  // RedNote omits a numeric ID on some headers. A fresh signed-in list
+  // row must bind the same avatar to the button's header AND multiple works.
+  function linkedHeader(id,h,proof) {
+    const root=h.closest('.user-page');
+    if (!proof || !root || !h.querySelector('.user-redId')?.textContent.trim() ||
+        avatarKey(h.querySelector('img.user-image'))!==proof.avatar) return false;
+    const works=profileWorks(id);
+    if (works.bad || works.items.size<2) return false;
+    const authors=[...root.querySelectorAll('.feeds-tab-container .tab-content-item .feeds-container > section.note-item a.author[aria-current="page"]')]
+      .filter(a=>a.getClientRects().length);
+    return authors.length===works.items.size && authors.every(a=>a.origin===location.origin &&
+      a.pathname==='/user/profile/'+id && a.querySelector('.name')?.textContent.trim()===proof.name &&
+      avatarKey(a.querySelector('img.author-avatar'))===proof.avatar);
+  }
   // Match the active profile header, not recommendation cards or follower stats.
   function relationship(id,checkState=true) {
     const visible=el=>el.getClientRects().length && getComputedStyle(el).visibility==='visible';
@@ -1144,8 +1317,22 @@
     const headers=[...document.querySelectorAll('.user-info')].filter(visible);
     check(headers.length===1,'主页头部不唯一');
     const h=headers[0], names=[...h.querySelectorAll('.user-name')].filter(visible);
-    const state=page.__INITIAL_STATE__?.user, profile=state?.userPageData, info=profile?.basicInfo;
-    const ids=[state?.userPageId,profile?.userId,profile?.user_id,info?.userId,info?.user_id,h.dataset.userId].filter(Boolean);
+    // Only the profile's own metadata or header can identify this control.
+    // Include the original document on full navigations. The client may have
+    // replaced its initial object by the time the profile is visible.
+    const statesOnPage=[page.__INITIAL_STATE__?.user];
+    for (const sc of document.querySelectorAll('script:not([src])')) {
+      const user=initialObject(sc)?.user;
+      if (user?.userPageData || user?.userPageId) statesOnPage.push(user);
+    }
+    const profiles=statesOnPage.flatMap(s=>[s?.userPageData,s?.userPageData?.basicInfo,s?.userPageData?.relationInfo]).filter(Boolean);
+    const ids=[...statesOnPage.map(s=>s?.userPageId),...profiles.flatMap(p=>[p.userId,p.user_id]),
+      h.dataset.userId,...[...h.querySelectorAll('button[data-user-id]')].map(b=>b.dataset.userId)].filter(Boolean);
+    const proof=currentProof(id);
+    if (store.identity?.required?.includes(id)) check(proof,'候选身份复核未完成或过期');
+    const linked=linkedHeader(id,h,proof);
+    if (proof) check(linked,'复核头像或作品作者变化，已停止');
+    check(ids.length>0 || linked,'缺少作者 ID，请回本人页复核候选身份');
     check(ids.every(v=>v===id) && names.length===1 && names[0].textContent.trim()===store.users[id].nickname,
       '作者身份或昵称变化');
     const buttons=[...h.querySelectorAll('button')].filter(b=>visible(b) && /^(已关注|互相关注|关注)$/.test(b.textContent.trim()));
@@ -1153,15 +1340,20 @@
     check(buttons.length===1 && (!subject || subject===id) && !btn.disabled &&
       btn.getAttribute('aria-disabled')!=='true' && !btn.closest('aside,.recommendations,[inert]'),'主页关注按钮缺失、不可用或不唯一');
     const following=btn.textContent.trim()!=='关注';
+    if (linked) check(btn.matches('button.follow-button') && btn.closest('.user-info')===h,
+      '关注按钮与复核作者不匹配');
     if(checkState) {
-      const fields=keys=>[profile,info].flatMap(o=>keys.map(k=>o?.[k])).filter(v=>v!=null);
+      const fields=keys=>profiles.flatMap(o=>keys.map(k=>o?.[k])).filter(v=>v!=null);
       const states=fields(['follow_status','followStatus','followed','isFollowing']);
+      check(states.length>0 || (linked && following),'缺少主页关系');
       check(states.every(v=>following?(flag(v)===true || [2,3,'2','3'].includes(v)):flag(v)===false),
         '主页关系状态冲突');
-      if(following) check(fields(['pin_status','pinStatus','starred','is_star']).every(v=>flag(v)===false) &&
+      const pins=fields(['pin_status','pinStatus','starred','is_star','isStar']);
+      if(following) check(pins.length>0 || linked,'缺少主页星标状态');
+      if(following) check(pins.every(v=>flag(v)===false) &&
         !h.querySelector('.xhs-relation-star,[data-starred="true"]'),'星标状态变化');
     }
-    return {btn,following,identified:ids.includes(id)};
+    return {btn,following,identified:ids.includes(id) || linked,linked};
   }
   function requireApproval(token,id) {
     check(target(token)===id && location.pathname.replace(/\/$/,'')==='/user/profile/'+id,'主页变化');
@@ -1195,7 +1387,7 @@
         requireApproval(token,id);
         const rel=relationship(id);
         check(store.pending===id && store.results[id]==='unknown' && !rel.following &&
-          (rel.identified || scanInitialState(id).source==='ssr'),'重新打开后关系未确认，禁止重试');
+          rel.identified,'重新打开后关系未确认，禁止重试');
       }
       store.results[id]='verified'; delete store.pending;
     } else {
@@ -1247,6 +1439,7 @@
       copy.unfollowed=copy.outcome==='verified';
       copy.unfollow_failed=copy.outcome==='failed';
       copy.protected=protectedUser(u);
+      copy.collected_at=store.collected ?? null;
       Object.assign(copy,assess(u,now),{pagination:pagination()});
       return copy;
     });
@@ -1274,7 +1467,7 @@
     check(Array.isArray(rows) && rows.length>0 && rows.length<=MAX,'需要 1–5000 条 JSON 数组记录');
     const staged=freshStore(store.owner);
     const allowed=new Set(('user_id nickname profile_url in_following starred bio unread_count latest_note_date latest_note_time latest_note_title '+
-      'notes_last_90d notes_captured captured_at unfollowed unfollow_failed fans note_count ip_location verified likes follow_tag source checked_at incomplete relation_code relation_label pagination review_reason date_tier tier tier_reason protected outcome legacy_unfollowed').split(' '));
+      'notes_last_90d notes_captured captured_at collected_at unfollowed unfollow_failed fans note_count ip_location verified likes follow_tag source checked_at incomplete relation_code relation_label pagination review_reason date_tier tier tier_reason protected outcome legacy_unfollowed').split(' '));
     for(const r of rows) {
       check(r && idOK(r.user_id) && !staged.users[r.user_id] && r.user_id!==store.owner &&
         Object.keys(r).every(k=>allowed.has(k)) && typeof r.nickname==='string' && r.nickname.trim() &&
@@ -1334,11 +1527,12 @@
     panel = document.createElement('div');
     panel.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;background:#fff;border:1px solid #ddd;border-radius:12px;padding:12px;box-shadow:0 4px 20px rgba(0,0,0,.15);font-size:13px;max-height:85vh;overflow:auto;width:255px;font-family:sans-serif';
     panel.innerHTML =
-      '<div style="font-weight:bold;margin-bottom:6px">关注清理 v3.6.2 · 名单确认</div>' +
+      '<div style="font-weight:bold;margin-bottom:6px">关注清理 v3.6.4 · 身份复核与名单确认 · 固定 ID</div>' +
       '<div id="xhs-status" style="color:#666;margin-bottom:8px"></div>' +
       '<button id="xhs-scroll" style="width:100%;margin-bottom:6px;padding:6px;cursor:pointer">① 采集本人关注（弹窗内可转管理页）</button>' +
       '<button id="xhs-visit" style="width:100%;margin-bottom:6px;padding:6px;cursor:pointer">② 依次打开主页补数据</button>' +
       '<button id="xhs-sample" style="width:100%;margin-bottom:6px;padding:6px;cursor:pointer">本页日期抽查（不写入）</button>' +
+      '<button id="xhs-recheck" style="width:100%;margin-bottom:6px;padding:6px;cursor:pointer">复核候选身份（保留进度）</button>' +
       '<button id="xhs-unfollow" style="width:100%;margin-bottom:6px;padding:6px;cursor:pointer">③ 选择取关名单（先预览）</button>' +
       '<button id="xhs-pause" style="width:100%;margin-bottom:6px;padding:6px;cursor:pointer;background:#ffe9e9;border:1px solid #e88;border-radius:6px">⏸ 暂停</button>' +
       '<button id="xhs-csv" style="width:49%;padding:6px;cursor:pointer">导出 CSV</button> ' +
@@ -1356,7 +1550,7 @@
     };};
     bind('scroll',autoScrollFollowing); bind('visit',visitProfiles); bind('sample',inspectCurrent);
     bind('csv',exportCsv); bind('json',exportJson);
-    bind('protect',exclusions); bind('unfollow',startUnfollow);
+    bind('recheck',verifyList); bind('protect',exclusions); bind('unfollow',startUnfollow);
     bind('resolve',resolvePending); bind('reset2',resetDates); bind('clear',clearAll);
     panel.querySelector('#xhs-pause').onclick = () => pause();
     const file=panel.querySelector('#xhs-import-file');
@@ -1394,6 +1588,8 @@
       names||states?'需核对 · 显示名 '+names+' · 关系码 '+states+'（不列为候选）':'',
       store.countConfirmed?'按总数保存 · 接口仍标有更多，已核对人数':'',
       all.length ? (previousList?'上次名单 · ':'')+(store.collected?'采集于 '+new Date(store.collected).toLocaleString():'仅供查阅的导入记录') : '无 ID，导出已禁用',
+      store.identity?.changed?'本次列表 '+store.identity.total+' 人，人数或顺序有变。仅按 ID 复核，统计沿用原名单。':'',
+      store.identity?'身份复核有效 '+Object.keys(store.identity.rows).filter(id=>currentProof(id)).length+' 人（10 分钟）':'',
       store.batch.length?'最近一批 '+store.batch.length+' · 已验证取关 '+count('verified')+' · 原已取关 '+count('already')+
         ' · 未确认 '+count('unknown')+' · 人工处理 '+count('manual')+' · 未执行 '+count(undefined):'',
       store.run?.type==='unfollow'?'取关任务中 · 可暂停':'③ 仅执行手动选择并确认的名单',
