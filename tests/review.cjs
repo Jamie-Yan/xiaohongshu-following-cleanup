@@ -74,3 +74,8 @@ test('CLI emits no private text or formula and does not overwrite input or outpu
   assert.notEqual(run().status,0);
   assert.equal(fs.readFileSync(file,'utf8'),content);assert.equal(fs.readFileSync(csv,'utf8'),result);
 });
+
+test('list completion time is authoritative even when a manual decision invalidates it',()=>{
+  assert.equal(assess({collected_at:null}).tier,'manual');
+  assert.equal(assess({collected_at:now-2000,captured_at:new Date(now-day-2000).toISOString()}).tier,'candidate');
+});
