@@ -4,7 +4,7 @@ const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
 const code=fs.readFileSync(path.resolve(__dirname,'../xhs-following-cleanup.user.js'),'utf8');
 const now=Date.UTC(2026,7,31,15), day=86400000, cutoff=now-366*day;
 const owner='1'.repeat(24), id='a'.repeat(24);
-const ctx={location:{hostname:'www.rednote.com',origin:'https://www.rednote.com'},
+const ctx={location:{pathname:'/',hostname:'www.rednote.com',origin:'https://www.rednote.com'},
   Date:class extends Date{static now(){return now}},confirm:()=>false,URL,XMLHttpRequest:class {},
   addEventListener(){},setInterval(){},setTimeout(){},clearInterval(){}};
 ctx.window=ctx.top=ctx;
@@ -164,4 +164,16 @@ test('explicit search offset is absolute and leaves prior coverage intact',()=>{
   for(const v of ['从 0 找候选','从 101 找候选','从 99 找候选 3','从 1e2 找候选','从 2 全部']) {
     assert.throws(()=>planVisit(ids,12,v));
   }
+});
+
+test('a lone pinned profile note does not establish inactivity',()=>{
+  const n={note_id:nid,time:cutoff-1,user:{user_id:id},interact_info:{sticky:true}};
+  const rec=probeState([script(n)]);
+  assert.equal(rec.incomplete,true);
+});
+test('a recommended item and a contradictory publication time are not reliable feed evidence',()=>{
+  const n={note_id:nid,time:cutoff-1,user:{user_id:id}};
+  assert.notEqual(probeState(['window.__INITIAL_STATE__='+JSON.stringify({user:{notes:[],recommendations:[n]}})]).source,'ssr');
+  assert(probeState([script({...n,publish_time:now})]).incomplete);
+  assert(probeState([script({...n,user:{user_id:id,pinStatus:1}})]).starred);
 });
