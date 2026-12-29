@@ -16,7 +16,8 @@ function review(input, now = Date.now()) {
       protected: row.protected === true,
       pending: !!(row.outcome || row.unfollowed || row.unfollow_failed || row.legacy_unfollowed),
       checked: row.protected === false && row.incomplete === false,
-      collected: captured
+      // Only legacy exports lack the list checkpoint. An explicit null invalidates it.
+      collected: Object.hasOwn(row,'collected_at') ? row.collected_at : captured
     });
     const utc = result.date_tier === 'unknown' ? '' : new Date(row.latest_note_time).toISOString();
     return {row:index+1, user_id:'id_'+row.user_id, last_utc:utc, ...result};
