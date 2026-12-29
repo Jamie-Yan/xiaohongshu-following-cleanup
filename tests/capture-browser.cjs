@@ -357,9 +357,9 @@ async function run(){
     await init('unstable');await launch([0,1]);await wait('已停止');
     assert.deepEqual(clicks,[]);assert(!requests.includes(b));
   });
-  await test('owner with no explicit page ID still needs matching author and verified dates',async()=>{
-    await init('noid');await launch([0]);await wait('本批取关核验完成');
-    assert.deepEqual(clicks,[a]);assert.equal((await db()).results[a],'verified');
+  await test('missing profile ID blocks the action even with matching notes',async()=>{
+    await init('noid');await launch([0]);await wait('已停止');
+    assert.deepEqual(clicks,[]);assert.deepEqual((await db()).results,{});
   });
   await test('navigation refresh before dispatch does not resume the approved batch',async()=>{
     await init();await launch([0]);await wait('即将核对取关');await p.reload();await wait('就绪');
