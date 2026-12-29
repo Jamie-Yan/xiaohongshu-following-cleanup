@@ -1,4 +1,4 @@
-# Verification · v3.6.2
+# Verification · v3.6.4
 
 Run from the repository root. The unit tests and local review tool need only Node.js built-ins. Tested with Node.js 24.
 
@@ -12,7 +12,14 @@ The optional browser suite needs a local Chrome installation and Playwright. It 
 ```sh
 npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
 node tests/capture-browser.cjs
+node tests/additional-checks.cjs
 ```
+
+The additional suite covers direct and nested recommendations, authors with conflicting IDs, paired works, wrong links, pinned-only pages, conflicting times, missing profile evidence, star aliases, a failed final write, outstanding pagination, offline parity and reset. A valid simulated batch must still finish. Missing IDs must stop even with a matching work.
+
+## Identity and scrolling regression
+
+In the additional suite, simulate a virtualized feed that removes its most recent card during scrolling. Require the card to return before accepting the timestamp. Retain lower-page stars and contradictory evidence. Repeat with a previously checked, unverified entry. Test an owner-list prefix with a changed order and total, the candidate on a later page, duplicate avatar or nickname and multiple profile author links, reject a different ID, reused or changed identity signals, a wrong avatar, an expired proof, a pin and a contradictory relationship. Ensure a missing state after a simulated click remains pending.
 
 ## Release checks
 
@@ -32,9 +39,17 @@ Run `node tests/capture-browser.cjs --actions` for the seed, queue tests and 32 
 
 The suite checks empty selection, an explicit subset, ordered batches, cancellation, wrong counts, expired evidence, protection, exact date boundaries, imported data, writer contention, storage failure, pauses before and after a click, refresh, missing or ambiguous controls, identity changes, site challenges, rollback and manual resolution. Success needs a new navigation. Already absent, unknown and manually resolved items do not count as successful clicks. Test no real relationships.
 
+## v3.6.4 verification
+
+The local suite passed 72 Node tests, 127 isolated Chrome cases and 38 additional cases. The synthetic action fixtures include the new ID check with a moved candidate, a changed total, duplicate names and avatars, stale proof and missing post-click state. A missing result remains pending.
+
+On signed-in desktop RedNote, the read-only queue revisited two previously unverified profiles in collection order. The scroll returned to the top, both dates matched embedded works, and the checked count stayed constant after reload. That queue was tested on the first v3.6.4 build. Its visit and date code is unchanged in the final build. The first build stopped when the live list order and total differed from the saved list.
+
+The final build matched the same candidate at a different position using the fixed ID, current list row, profile avatar and multiple author links. The read-only check confirmed the relationship, star evidence and saved date. A protected non-candidate could not reuse the proof. Saved and live counts stayed separate. Both exports matched byte-for-byte before and after the identity check, cancellation and reload. A single candidate was checked, unchecked, selected via the row, cancelled, reopened with zero selections and reviewed up to the native input prompt. No text was entered or submitted. No real follow or unfollow was performed. The prompt text, multi-account actions and verification after a click are covered only by synthetic tests. No live mainland-domain test or forced challenge was performed.
+
 ## Evidence limits
 
-A signed-in v3.6.1 visit encountered a visible security challenge over an ordinary profile. The prior checks missed it. v3.6.2 adds a check for the observed slider and captcha image before advancing or taking action. On a signed-in v3.6.1 list, clicking the label worked but the site reduced the native checkbox to zero size. v3.6.2 restores the native control and adds a visible selected state. The final local build passed 69 Node tests and 127 isolated Chrome cases. On a signed-in desktop RedNote profile, v3.6.1 stopped at the first eligible candidate. v3.6.2 retained the saved progress and showed a visible 20 × 20 checkbox for that same candidate. Identity, date, default zero selection, selection, deselection, row highlight, cancellation, identical CSV export, reopening with zero selections and opening the native prompt were verified. No text was entered or submitted. The actual prompt text was checked only on simulated pages. The new challenge detection, explicit start position, multi-selection and relationship actions were tested only on synthetic fixtures. v3.6.0 introduced the optional relationship-changing workflow and was checked locally with 66 Node tests and 110 isolated Chrome cases. No real relationship was changed. The website can introduce an extra confirmation, different relationship controls or other behavior that prevents completion. Stop and inspect any unknown result. Never infer successful unfollows from a queued ID or a single changed label.
+A signed-in v3.6.1 visit encountered a visible security challenge over an ordinary profile. The prior checks missed it. v3.6.2 adds a check for the observed slider and captcha image before advancing or taking action. On a signed-in v3.6.1 list, clicking the label worked but the site reduced the native checkbox to zero size. v3.6.2 restores the native control and adds a visible selected state. The v3.6.2 local build passed 69 Node tests and 127 isolated Chrome cases. On a signed-in desktop RedNote profile, v3.6.1 stopped at the first eligible candidate. v3.6.2 retained the saved progress and showed a visible 20 × 20 checkbox for that same candidate. Identity, date, default zero selection, selection, deselection, row highlight, cancellation, identical CSV export, reopening with zero selections and opening the native prompt were verified. No text was entered or submitted. The actual prompt text was checked only on simulated pages. The new challenge detection, explicit start position, multi-selection and relationship actions were tested only on synthetic fixtures. v3.6.0 introduced the optional relationship-changing workflow and was checked locally with 66 Node tests and 110 isolated Chrome cases. No real relationship was changed. The website can introduce an extra confirmation, different relationship controls or other behavior that prevents completion. Stop and inspect any unknown result. Never infer successful unfollows from a queued ID or a single changed label.
 
 ### Previous read-only baseline
 
