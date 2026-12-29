@@ -1,4 +1,4 @@
-# Verification · v3.6.0
+# Verification · v3.6.2
 
 Run from the repository root. The unit tests and local review tool need only Node.js built-ins. Tested with Node.js 24.
 
@@ -22,15 +22,19 @@ node tests/capture-browser.cjs
 - Keep regression tests for the non-JSON empty Set literal and escaped strings. Never run page script text in the parser. Check the single relationship click in doUnfollow, in addition to the local file and download controls. It must be preceded by durable pending state and a final identity and relationship check.
 - Check imports, local reports, pending work, pause, contention and write failure with test data. Never post account exports, raw responses, real screenshots or URLs with private parameters in an issue.
 
+## Read-only queue tests
+
+Run `node tests/capture-browser.cjs --picker` to verify checkbox sizing, row toggling, keyboard selection and cancellation under a host CSS reset. Run `node tests/capture-browser.cjs --challenge` to include seven challenge checks. A visible slider, a delayed slider and a standalone captcha image must each stop both visits and simulated actions. A hidden template must not block checks. Use `--queue` to include nine additional visit tests, including an absolute start position with gaps. Check order, last-item persistence, pause and resume, count limits, first eligible candidate, star and ID protection, a cancelled final list, expired collection, and owner changes. A completed read-only run must never authorize a relationship action. Node tests also check long queues and expiration during confirmation.
+
 ## Confirmed batch tests
 
-Run `node tests/capture-browser.cjs --actions` for the collection and date seed plus the 32 batch tests. The full browser suite includes them. Every page, author and relationship is simulated. There is no live action test switch.
+Run `node tests/capture-browser.cjs --actions` for the seed, queue tests and 32 batch tests. The full browser suite includes them. Every page, author and relationship is simulated. There is no live action test switch.
 
 The suite checks empty selection, an explicit subset, ordered batches, cancellation, wrong counts, expired evidence, protection, exact date boundaries, imported data, writer contention, storage failure, pauses before and after a click, refresh, missing or ambiguous controls, identity changes, site challenges, rollback and manual resolution. Success needs a new navigation. Already absent, unknown and manually resolved items do not count as successful clicks. Test no real relationships.
 
 ## Evidence limits
 
-v3.6.0 restores an optional relationship-changing workflow. This release was checked locally with 66 Node tests and 110 isolated Chrome cases. No real relationship was changed or tested. The website can introduce an extra confirmation, different relationship controls or other behavior that prevents completion. Stop and inspect any unknown result. Never infer successful unfollows from a queued ID or a single changed label.
+A signed-in v3.6.1 visit encountered a visible security challenge over an ordinary profile. The prior checks missed it. v3.6.2 adds a check for the observed slider and captcha image before advancing or taking action. On a signed-in v3.6.1 list, clicking the label worked but the site reduced the native checkbox to zero size. v3.6.2 restores the native control and adds a visible selected state. The final local build passed 69 Node tests and 127 isolated Chrome cases. On a signed-in desktop RedNote profile, v3.6.1 stopped at the first eligible candidate. v3.6.2 retained the saved progress and showed a visible 20 × 20 checkbox for that same candidate. Identity, date, default zero selection, selection, deselection, row highlight, cancellation, identical CSV export, reopening with zero selections and opening the native prompt were verified. No text was entered or submitted. The actual prompt text was checked only on simulated pages. The new challenge detection, explicit start position, multi-selection and relationship actions were tested only on synthetic fixtures. v3.6.0 introduced the optional relationship-changing workflow and was checked locally with 66 Node tests and 110 isolated Chrome cases. No real relationship was changed. The website can introduce an extra confirmation, different relationship controls or other behavior that prevents completion. Stop and inspect any unknown result. Never infer successful unfollows from a queued ID or a single changed label.
 
 ### Previous read-only baseline
 
