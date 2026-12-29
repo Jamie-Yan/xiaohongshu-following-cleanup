@@ -121,3 +121,47 @@ for(const review_reason of ['status','display_name','display_name_and_status'])t
 test('reject non-enumerated review reason on import',()=>{
   assert.throws(()=>importRows(JSON.stringify([{user_id:id,nickname:'fixture',review_reason:'=10+20'}])),/未知人工核对标记/);
 });
+
+function planVisit(ids,completed,input,age=day/2,delay=0) {
+  let clock=now;
+  const browser={location:ctx.location, URL,XMLHttpRequest:class {},
+    Date:class extends Date{static now(){return clock}},
+    document:{querySelectorAll:()=>[],title:''},__INITIAL_STATE__:{user:{userInfo:{userId:owner}}},
+    GM_getValue:()=>null,addEventListener(){},setInterval(){},setTimeout(){},clearInterval(){},
+    prompt:()=>input,confirm:()=>{clock+=delay;return true}};
+  browser.window=browser.top=browser;
+  // Stop immediately before navigation. Keep the real queue and identity checks.
+  vm.runInNewContext(code.replace('  boot();',`
+    running=true;release=()=>{};nextProfile=()=>{};
+    globalThis.plan=(fixture)=>{store=fixture;visitProfiles(0)};
+  `),browser);
+  const fixture={owner,collected:now-age,protected:[],results:{},queue:[],
+    users:Object.fromEntries(ids.map(user_id=>[user_id,{user_id,in_following:true}])),
+    done:Object.fromEntries(ids.slice(0,completed).map(id=>[id,now]))};
+  browser.plan(fixture);
+  return fixture;
+}
+test('large resumed visits preserve the original order, limit and collection expiry',()=>{
+  const ids=Array.from({length:1250},(_,i)=>i.toString(16).padStart(24,'0'));
+  for(const [input,n,search] of [['全部',1200,false],['找候选',1200,true],['找候选 30',30,true],['150',150,false]]) {
+    const s=planVisit(ids,50,input);
+    assert.deepEqual(Array.from(s.queue),ids.slice(50,50+n));
+    assert.equal(s.run.type,'visit');assert.equal(s.run.stopOnCandidate,search);
+    assert.equal(s.run.until,now+day/2);
+  }
+});
+test('time spent confirming a visit cannot renew the collection',()=>{
+  assert.throws(()=>planVisit([id],0,'全部',day-1,1),/采集已过期/);
+  assert.throws(()=>planVisit([id],0,'全部',-1),/采集新的本人关注列表/);
+});
+
+test('explicit search offset is absolute and leaves prior coverage intact',()=>{
+  const ids=Array.from({length:100},(_,i)=>i.toString(16).padStart(24,'0'));
+  const s=planVisit(ids,12,'从 21 找候选 15');
+  assert.deepEqual(Array.from(s.queue),ids.slice(20,35));
+  assert.deepEqual(Object.keys(s.done),ids.slice(0,12));assert(s.run.stopOnCandidate);
+  assert.deepEqual(Array.from(planVisit(ids,22,'从21找候选').queue),ids.slice(22));
+  for(const v of ['从 0 找候选','从 101 找候选','从 99 找候选 3','从 1e2 找候选','从 2 全部']) {
+    assert.throws(()=>planVisit(ids,12,v));
+  }
+});
