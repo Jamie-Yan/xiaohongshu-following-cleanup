@@ -41,7 +41,7 @@ async function init(mode='ok',saved=seed){
     if(u.origin!==host && !['https://example.invalid','https://simulated.rednote.com','https://webapi.rednote.com'].includes(u.origin))return r.abort();
     if(u.pathname.startsWith('/api/'))return r.fulfill({headers:{'Access-Control-Allow-Origin':'*'},status:mode==='rate'?429:200,json:api.shift()||{}});
     const id=u.pathname.split('/').pop();
-    if(![owner,a,b].includes(id))return r.abort();
+    if(![owner,a,b,'c'.repeat(24),'d'.repeat(24),'e'.repeat(24)].includes(id))return r.abort();
     requests.push(id);
     const self=(mode==='switch'&&id===a)?b:owner;
     const current=mode==='wrong'&&id===a?b:id;
@@ -51,10 +51,16 @@ async function init(mode='ok',saved=seed){
     if(mode==='pin')notes.push({...note,note_id:'n2',time:Date.now()-10000,interact_info:{sticky:true}});
     const state={user:{userInfo:{userId:self},userPageData:{basicInfo:{userId:mode==='noid'?undefined:current,pin_status:mode==='star'?1:0,
       follow_status:absent?0:mode==='conflict'?0:mode==='numeric'?2:1}},notes:mode==='nodate'?[]:notes}};
+    const slider='<div class="xhsCaptcha_captcha-modal-content_fixture"><div>安全验证</div><img width="352" height="211" alt="滑块验证码背景"></div>';
     const html=`<!doctype html><meta charset=utf-8><title>${mode==='captcha'&&id===a?'安全验证':'fixture'}</title>
     ${mode==='quota'&&id===a?'<script>window.fail=true</script>':''}
     <script>window.__INITIAL_STATE__=${JSON.stringify(state).slice(0,-1)},"selected":new Set([]),"nullable":undefined};</script>
     ${mode==='unstable'&&id===a?'<script>setTimeout(()=>document.querySelector(".user-info button").textContent="关注",2450)</script>':''}
+    ${mode==='slider'&&id===a?slider:''}
+    ${mode==='hiddenSlider'?'<div hidden>'+slider+'</div>':''}
+    ${mode==='lateSlider'&&id===a?'<script>setTimeout(()=>document.body.insertAdjacentHTML("beforeend",'+JSON.stringify(slider)+'),1200)</script>':''}
+    ${mode==='sliderImage'&&id===a?'<img width="352" height="211" alt="滑块验证码背景">':''}
+    ${mode==='resetCSS'?'<style>input[type=checkbox]{appearance:none!important;width:0!important;height:0!important;margin:0;opacity:0!important}</style>':''}
     <div class="side-bar"><a href="/user/profile/${self}">我</a></div>
     <div><button onclick="console.log('CLICK:decoy')">已关注</button><span>关注</span></div>
     <div class="user-info" data-user-id="${mode==='noid'?'':current}" >
@@ -67,7 +73,7 @@ async function init(mode='ok',saved=seed){
   p=await ctx.newPage();listen(p);await p.goto(route(owner));await wait('就绪');
   if(saved)await p.evaluate(([k,v])=>localStorage.setItem(k,JSON.stringify(v)),[key,saved]);
 }
-const wait=(txt,q=p)=>q.locator('#xhs-status').filter({hasText:txt}).waitFor({timeout:txt==='本批补数据完成'?30000:9000});
+const wait=(txt,q=p)=>q.locator('#xhs-status').filter({hasText:txt}).waitFor({timeout:['本批补数据完成','已发现合格候选'].includes(txt)?45000:9000});
 const db=(q=p)=>q.evaluate(k=>JSON.parse(localStorage.getItem(k)),key);
 async function action(name,...args){answers.push(...args);await p.click('#xhs-'+name)}
 async function test(name,fn){
@@ -127,6 +133,116 @@ async function run(){
     }
     assert.deepEqual(clicks,[]);
   });
+  await test('profile CSS cannot collapse checkboxes or hide the selected state',async()=>{
+    await init('resetCSS');await action('unfollow');
+    const box=p.locator('#xhs-picker input').first();
+    await box.waitFor({state:'attached'});
+    const style=await box.evaluate(el=>{
+      const rect=el.getBoundingClientRect(),css=getComputedStyle(el);
+      return [rect.width,rect.height,css.opacity,css.appearance];
+    });
+    assert(style[0]>=18 && style[1]>=18 && style[2]==='1' && style[3]!=='none',JSON.stringify(style));
+    const label=p.locator('#xhs-picker label').first();
+    assert(!await box.isChecked());await box.check();assert((await label.innerText()).includes('已选'));
+    await label.click();assert(!await box.isChecked());assert(!(await label.innerText()).includes('已选'));
+    assert(await p.isDisabled('#xhs-review'));await box.focus();await p.keyboard.press('Space');
+    assert(await box.isChecked());await action('review',false);await wait('未确认，未执行');await unchanged();
+  });
+  if(process.argv.includes('--picker'))return;
+  // Step ② is always read-only, even when a candidate is found.
+  const c='c'.repeat(24),d='d'.repeat(24),e='e'.repeat(24);
+  function queueFixture() {
+    const s=structuredClone(seed);
+    for(const id of [c,d,e])s.users[id]={user_id:id,nickname:nickname(id),starred:false,in_following:true};
+    s.done={};s.queue=[e];s.batch=[e];
+    for(const id of [a,b]){
+      const u=s.users[id];
+      for(const k of ['latest_note_time','latest_note_date','source','checked_at','incomplete','_note_ids'])delete u[k];
+    }
+    return s;
+  }
+  for(const mode of ['slider','lateSlider','sliderImage'])await test('visible security check blocks read-only advancement '+mode,async()=>{
+    await init(mode,queueFixture());await action('visit','找候选 2',true);await wait('遇到验证');
+    const s=await db();assert.deepEqual(s.done,{});assert.deepEqual(requests,[owner,a]);assert.deepEqual(clicks,[]);
+    await p.reload();await wait('就绪');await p.locator('img[alt*=验证码]').waitFor();
+    await action('visit');await wait('遇到验证');
+    assert.equal(dialogs.length,2);assert.deepEqual(requests,[owner,a,a]);assert.deepEqual((await db()).done,{});
+  });
+  await test('hidden verification template does not prevent checks',async()=>{
+    await init('hiddenSlider',queueFixture());await action('visit','1');await wait('本批补数据完成');
+    assert.deepEqual(Object.keys((await db()).done),[a]);assert.deepEqual(clicks,[]);
+  });
+  for(const mode of ['slider','lateSlider','sliderImage'])await test('visible security check blocks confirmed action '+mode,async()=>{
+    await init(mode);await action('unfollow');
+    await p.locator('#xhs-picker input').first().check();
+    await action('review','确认取关 1');await wait('遇到验证');
+    const s=await db();assert(!s.pending);assert.deepEqual(s.results,{});assert.deepEqual(requests,[owner,a]);assert.deepEqual(clicks,[]);
+  });
+  if(process.argv.includes('--challenge'))return;
+  await test('start at original list position, without crediting skipped profiles',async()=>{
+    const s=queueFixture();s.users[b].in_following=false;
+    await init('ok',s);await action('visit','从 3 找候选 2',true);await wait('已发现合格候选');
+    assert.deepEqual(requests,[owner,c]);assert.deepEqual(Object.keys((await db()).done),[c]);
+    assert(dialogs[1].includes('第 3 位'));assert(dialogs[1].includes('最多 2 位'));assert.deepEqual(clicks,[]);
+  });
+  await test('full queue skips completed and absent, commits last item and never takes action',async()=>{
+    const s=queueFixture();s.users[b].in_following=false;
+    s.users[a]=seed.users[a];s.done[a]=seed.done[a];
+    await init('ok',s);await action('visit','全部',true);await wait('本批补数据完成');
+    assert.deepEqual(requests,[owner,c,d,e]);assert(dialogs[1].includes('最多 3 位'));
+    const saved=await db();assert.deepEqual(Object.keys(saved.done),[a,c,d,e]);
+    assert(!saved.run);assert.deepEqual(saved.queue,[]);assert.deepEqual(clicks,[]);
+  });
+  await test('numeric visit budget above three stops at count, does not reuse old action queue',async()=>{
+    await init('ok',queueFixture());await action('visit','4',true);await wait('本批补数据完成');
+    assert.deepEqual(requests,[owner,a,b,c,d]);assert.deepEqual(clicks,[]);
+    await action('visit','1');await p.waitForURL(route(e));await wait('本批补数据完成');assert.equal(requests.at(-1),e);
+    assert.equal(Object.keys((await db()).done).length,5);
+  });
+  await test('search skips star and protected IDs, stops on first actionable author without approving',async()=>{
+    const s=queueFixture();s.users[a].starred=true;s.protected=[b];
+    await init('ok',s);await action('visit','找候选',true);await wait('已发现合格候选');
+    const saved=await db();assert.deepEqual(requests,[owner,a,b,c]);assert.deepEqual(clicks,[]);
+    assert.deepEqual(saved.queue,[]);assert.deepEqual(Object.keys(saved.done),[a,b,c]);
+    assert(!saved.run&&!saved.pending);assert.equal(dialogs.length,2);
+    await p.goto(route(owner));await wait('就绪');await action('visit','找候选');await wait('已有合格候选');
+    assert.equal(requests.length,5);
+    await action('unfollow');const choices=p.locator('#xhs-picker input');await choices.first().waitFor();
+    assert.equal(await choices.count(),1);assert(!await choices.first().isChecked());await choices.first().check();
+    await action('review',false);await wait('未确认，未执行');
+    assert(dialogs.at(-1).includes('\n\n1. '+c));assert(!dialogs.at(-1).includes(a));
+    assert.deepEqual(clicks,[]);assert.deepEqual((await db()).results,{});
+  });
+  await test('bounded search does not advance past user limit on active profiles',async()=>{
+    await init('recent',queueFixture());await action('visit','找候选 2',true);await wait('本批补数据完成');
+    assert.deepEqual(requests,[owner,a,b]);assert.deepEqual(clicks,[]);await wait('候选 0');
+  });
+  await test('confirmed full visit pauses before marking current profile done and resumes in order',async()=>{
+    await init('ok',queueFixture());await action('visit','全部',true);await wait('剩余 4 个');
+    await action('pause');await wait('已暂停');const saved=await db();
+    assert.deepEqual(Object.keys(saved.done),[a]);assert(!saved.run);
+    await action('visit','全部',true);await wait('本批补数据完成');
+    assert.deepEqual(requests,[owner,a,b,b,c,d,e]);assert.deepEqual(clicks,[]);
+    assert.deepEqual(Object.keys((await db()).done),[a,b,c,d,e]);
+  });
+  await test('extended visit refuses malformed or excessive counts and a cancelled confirmation',async()=>{
+    const s=queueFixture();await init('ok',s);
+    for(const v of ['0','6','1e0','4.0','找候选 6','找候选 0']){
+      await action('visit',v);await wait('请输入 1–5');
+    }
+    await action('visit','全部',false);await wait('已取消日期核验');
+    assert.deepEqual(await db(),s);assert.deepEqual(requests,[owner]);assert.deepEqual(clicks,[]);
+  });
+  await test('full visit does not resume when the owner changes',async()=>{
+    await init('switch',queueFixture());await action('visit','全部',true);await wait('已停止');
+    assert.deepEqual(requests,[owner,a]);assert.deepEqual(clicks,[]);
+  });
+  await test('expired list never opens a new visit dialog',async()=>{
+    const s=queueFixture();s.collected=Date.now()-86400000;
+    await init('ok',s);await action('visit');await wait('请先采集新的本人关注列表');
+    assert.deepEqual(requests,[owner]);assert.deepEqual(dialogs,[]);assert.deepEqual(clicks,[]);
+  });
+  if(process.argv.includes('--queue'))return;
   // Every relationship target below is an intercepted local fixture. Nothing
   // leaves this temporary context. Never connect it to an existing profile.
   const chooser=async()=>{
